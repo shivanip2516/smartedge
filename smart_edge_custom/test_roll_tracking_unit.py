@@ -42,7 +42,11 @@ class TestRollTrackingUnit(unittest.TestCase):
 			roll.roll_sequence = len(created) + 1
 			created.append(roll)
 			return roll
-		fake_db = SimpleNamespace(get_value=lambda *args, **kwargs: "ITEM-1")
+		def get_value(doctype, name, fieldname, **kwargs):
+			if doctype == "SmartEdge Roll" and fieldname == "destination_warehouse":
+				return None
+			return "ITEM-1"
+		fake_db = SimpleNamespace(get_value=get_value)
 		with patch.object(roll_tracking.frappe, "get_all", return_value=[]), patch.object(roll_tracking.frappe, "new_doc", side_effect=new_doc), patch.object(roll_tracking.frappe, "db", fake_db), patch.object(roll_tracking, "_source_batch", return_value=None), patch.object(roll_tracking, "now_datetime", return_value="2026-11-17 00:00:00"):
 			result = roll_tracking.create_rolls_for_extrusion(job, entry, [{"roll_no": 1, "meter_quantity": 4000}, {"roll_no": 2, "meter_quantity": 3000}, {"roll_no": 3, "meter_quantity": 3000}])
 		self.assertEqual(len(result), 3)

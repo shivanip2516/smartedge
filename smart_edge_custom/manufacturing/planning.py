@@ -579,7 +579,26 @@ def create_remaining_packing_plan(plan_entry):
 	parent.check_permission("read")
 	if str(parent.get("planning_category") or "").lower() != "packing":
 		frappe.throw(_("Only Packing operations can create a remaining Packing plan."))
-	if parent.status in {"Cancelled", "Pending", "Ready", "Planned", "In Progress", "On Hold"}:
+	# A partial completion may leave the plan-entry status active while its
+	# Production Job is already closed.  That closed execution is precisely the
+	# boundary at which released rolls may be planned again.  Keep the guard for
+	# a genuinely active job so duplicate active Packing plans remain blocked.
+	active_parent_jobs = frappe.get_all(
+		"SmartEdge Production Job",
+		filters={"plan_entry": parent.name, "status": ["not in", ["Completed", "Cancelled"]]},
+		pluck="name",
+		limit_page_length=10,
+	)
+	completed_parent_jobs = frappe.get_all(
+		"SmartEdge Production Job",
+		filters={"plan_entry": parent.name, "status": "Completed"},
+		pluck="name",
+		limit_page_length=10,
+	)
+	if parent.status == "Cancelled" or (
+		parent.status in {"Pending", "Ready", "Planned", "In Progress", "On Hold"}
+		and (active_parent_jobs or not completed_parent_jobs)
+	):
 		frappe.throw(_("Use the existing Packing plan until its assigned rolls are completed."))
 
 	active = frappe.get_all(
@@ -626,8 +645,10 @@ def create_remaining_packing_plan(plan_entry):
 		flt(parent.released_qty_kg) * available_meter / flt(parent.released_qty_meter)
 		if flt(parent.released_qty_meter) else 0
 	)
-	new_entry.released_from_plan_entry = parent.released_from_plan_entry
-	new_entry.released_from_production_job = parent.released_from_production_job
+	# The continuation is a child execution of this completed Packing plan.
+	# Pointing at the grandparent skips the original receipt/allocation lineage.
+	new_entry.released_from_plan_entry = parent.name
+	new_entry.released_from_production_job = parent.get("production_job") or parent.released_from_production_job
 	new_entry.status = "Ready"
 	new_entry.insert()
 	update_generator_planning_status(new_entry.final_eb_bom_generator)
@@ -852,7 +873,7 @@ def make_operation_card(row):
 		"category_color": CATEGORY_COLORS.get(category, "gray"),
 		"finished_item": row.finished_item,
 		"item_name": row.finished_item_name,
-		"qty": row.planned_meter or row.production_quantity,
+		"qty": round_meter_quantity(row.planned_meter or row.production_quantity) if is_meter_uom(row.stock_uom or row.get("quantity_uom")) else (row.planned_meter or row.production_quantity),
 		"uom": row.stock_uom,
 		"released_qty_meter": flt(row.get("released_qty_meter")),
 		"released_qty_kg": flt(row.get("released_qty_kg")),
@@ -944,6 +965,43 @@ def make_operation_card(row):
 		"downtime_employee": row.get("downtime_employee"),
 		"downtime_elapsed_seconds": cint(row.get("downtime_elapsed_seconds") or 0),
 	}
+	from smart_edge_custom.manufacturing.material_allocation import barcode_downstream_entry, get_receipt_allocation_balance
+	from smart_edge_custom.manufacturing.barcode import production_barcode_receiving_enabled
+	barcode_mode = "Enabled" if production_barcode_receiving_enabled(row.get("final_eb_bom_generator")) else "Disabled"
+	card["barcode_receiving_mode"] = barcode_mode
+	card["barcode_receiving_applicable"] = bool(row.get("plan_type") == "Final EB" and barcode_mode == "Enabled" and barcode_downstream_entry(row))
+	if card["barcode_receiving_applicable"]:
+		# Set the visible state before enrichment so a balance lookup problem never
+		# silently removes the operator's receiving action.
+		card.update({
+			"barcode_receiving_enabled": True,
+			"incoming_quantity": 0,
+			"received_quantity": 0,
+			"awaiting_receipt_quantity": 0,
+			"allocated_quantity": 0,
+			"available_for_planning": 0,
+			"receiving_status": "Balance Unavailable",
+			"barcode_receiving_error": False,
+		})
+		try:
+			balance = get_receipt_allocation_balance(row.name)
+			card.update({
+				"barcode_receiving_enabled": True,
+				"incoming_quantity": balance["incoming_quantity"],
+				"received_quantity": balance["received_quantity"],
+				"awaiting_receipt_quantity": balance["awaiting_receipt_quantity"],
+				"allocated_quantity": balance["allocated_quantity"],
+				"available_for_planning": balance["available_quantity"],
+				"receiving_status": "Received" if balance["received_quantity"] and not balance["available_quantity"] else "Partially Received" if balance["received_quantity"] else "Awaiting Receipt",
+				"planning_eligible": balance["available_quantity"] > 0,
+				"blocking_reason": None if balance["available_quantity"] > 0 else _("No eligible material has been received at this workstation."),
+			})
+		except Exception:
+			card.update({
+				"planning_eligible": False,
+				"barcode_receiving_error": True,
+				"blocking_reason": _("Receipt balance could not be verified; receive material before planning."),
+			})
 	if row.get("plan_type") != MATERIAL_PLAN_TYPE:
 		card["machine_capacity"] = row.get("machine_capacity") or {"applicable": 0}
 	start_eligibility = get_scheduled_start_eligibility(row)
@@ -1321,11 +1379,14 @@ def check_schedule_capacity(
 	duration_hours=None,
 	override_capacity=0,
 	roll_ids=None,
+	material_receipt_ids=None,
+	operation_output_identities=None,
+	physical_output_identities=None,
 ):
 	"""Return a read-only projection and a scoped token when overload confirmation is allowed."""
 	from smart_edge_custom.manufacturing.operator_access import require_planning_supervisor
 	require_planning_supervisor(_("plan production operations"))
-	entry = frappe.get_doc("SmartEdge Production Plan Entry", plan_entry)
+	entry = plan_entry if getattr(plan_entry, "doctype", None) == "SmartEdge Production Plan Entry" else frappe.get_doc("SmartEdge Production Plan Entry", plan_entry)
 	entry.check_permission("write")
 	validate_plan_entry(entry)
 	# The Plan Entry is authoritative when the board omits the optional
@@ -1339,6 +1400,12 @@ def check_schedule_capacity(
 	packing_roll_selection = get_packing_roll_selection(entry, roll_ids)
 	if packing_roll_selection:
 		entry.planned_meter = packing_roll_selection["meter_quantity"]
+	elif material_receipt_ids:
+		from smart_edge_custom.manufacturing.material_allocation import _resolve_candidates
+		selected = _resolve_candidates(entry, roll_ids, material_receipt_ids, operation_output_identities, physical_output_identities)
+		if not selected:
+			frappe.throw(_("Select at least one confirmed received physical output before scheduling."))
+		entry.planned_meter = sum(flt(row["available_source_quantity"]) for row in selected)
 	planned_start = normalize_schedule_time(planned_start)
 	duration_hours = flt(duration_hours) or get_entry_default_duration(entry)
 	projection = get_schedule_capacity_projection(
@@ -1451,12 +1518,15 @@ def schedule_operation(
 	capacity_confirmation_token=None,
 	planned_employee=None,
 	roll_ids=None,
+	material_receipt_ids=None,
+	operation_output_identities=None,
+	physical_output_identities=None,
 ):
 	from smart_edge_custom.manufacturing.operator_access import require_planning_supervisor
 	require_planning_supervisor(_("schedule production operations"))
-	entry = frappe.get_doc("SmartEdge Production Plan Entry", plan_entry)
+	entry = plan_entry if getattr(plan_entry, "doctype", None) == "SmartEdge Production Plan Entry" else frappe.get_doc("SmartEdge Production Plan Entry", plan_entry)
 	entry.check_permission("write")
-	lock_plan_entry(plan_entry)
+	lock_plan_entry(entry.name)
 	entry.reload()
 	workstation_changed = bool(entry.workstation and entry.workstation != workstation)
 	operator_changed = bool(planned_employee and entry.get("planned_employee") != planned_employee)
@@ -1465,6 +1535,23 @@ def schedule_operation(
 	validate_operator_reassignment_allowed(entry, planned_employee)
 	validate_material_plan_released(entry)
 	validate_material_scheduling_context(entry)
+	from smart_edge_custom.manufacturing.material_allocation import (
+		ensure_received_material_allocation,
+		mark_allocations_scheduled,
+	)
+	if material_receipt_ids:
+		from smart_edge_custom.manufacturing.material_allocation import _resolve_candidates
+		selected_material = _resolve_candidates(entry, roll_ids, material_receipt_ids, operation_output_identities, physical_output_identities)
+		if not selected_material:
+			frappe.throw(_("Select at least one confirmed received physical output before scheduling."))
+		entry.planned_meter = sum(flt(row["available_source_quantity"]) for row in selected_material)
+	ensure_received_material_allocation(
+		entry,
+		roll_ids=roll_ids,
+		material_receipt_ids=material_receipt_ids,
+		operation_output_identities=operation_output_identities,
+		physical_output_identities=physical_output_identities,
+	)
 	validate_selected_workstation(entry, workstation)
 	packing_roll_selection = get_packing_roll_selection(entry, roll_ids)
 	if packing_roll_selection:
@@ -1563,6 +1650,7 @@ def schedule_operation(
 		from smart_edge_custom.manufacturing.roll_tracking import _reserve_rolls_for_packing
 		_reserve_rolls_for_packing(entry.name, packing_roll_selection["roll_ids"])
 	entry.save()
+	mark_allocations_scheduled(entry.name)
 	if capacity_override_used:
 		entry.add_comment(
 			"Info",
@@ -1686,6 +1774,8 @@ def unplan_operation(plan_entry):
 	entry.planned_end_datetime = None
 	entry.status = "Pending"
 	entry.save()
+	from smart_edge_custom.manufacturing.material_allocation import release_unconsumed_allocations
+	release_unconsumed_allocations(entry.name)
 	update_generator_planning_status(entry.final_eb_bom_generator)
 	return {"message": _("Operation removed from schedule.")}
 
@@ -1799,18 +1889,14 @@ def validate_material_scheduling_context(entry):
 		return
 	if not entry.get("work_order") or not entry.get("bom_no") or not entry.get("material_item"):
 		frappe.throw(_("Linked material Work Order, BOM and production Item are required for scheduling."))
+	work_order_fields = ["docstatus", "status", "production_item", "bom_no", "qty"]
+	for fieldname in ("custom_final_eb_bom_generator", "custom_material_type"):
+		if frappe.db.has_column("Work Order", fieldname):
+			work_order_fields.append(fieldname)
 	work_order = frappe.db.get_value(
 		"Work Order",
 		entry.work_order,
-		[
-			"docstatus",
-			"status",
-			"production_item",
-			"bom_no",
-			"qty",
-			"custom_final_eb_bom_generator",
-			"custom_material_type",
-		],
+		work_order_fields,
 		as_dict=True,
 	)
 	if not work_order:
@@ -1892,7 +1978,7 @@ def is_packing_plan_entry(entry):
 	)
 
 
-def validate_packing_rolls_for_completion(entry, job, completion_type):
+def validate_packing_rolls_for_completion(entry, job, completion_type, selected_roll_ids=None):
 	"""Require the complete accepted quantity before physical Packing posting.
 
 	Packing uses a specialized FG receipt after ``complete_job``.  A partial
@@ -1902,7 +1988,11 @@ def validate_packing_rolls_for_completion(entry, job, completion_type):
 	"""
 	if not is_packing_plan_entry(entry) or not physical_operation_route_active(entry.final_eb_bom_generator):
 		return
-	if completion_type != "Full Completion":
+	selected_quantity = None
+	if selected_roll_ids:
+		from smart_edge_custom.manufacturing.roll_tracking import validate_packing_roll_selection
+		selected_quantity = flt(validate_packing_roll_selection(entry.name, selected_roll_ids)["meter_quantity"])
+	if completion_type != "Full Completion" and selected_quantity is None:
 		return
 
 	rolls = frappe.get_all(
@@ -1933,7 +2023,7 @@ def validate_packing_rolls_for_completion(entry, job, completion_type):
 			_("Select and reserve QC-approved whole Rolls before completing Packing Job {0}.").format(job.name),
 			title=_("Packing Rolls Required"),
 		)
-	roll_quantity = sum(flt(row.current_meter_quantity) for row in rolls)
+	roll_quantity = selected_quantity if selected_quantity is not None else sum(flt(row.current_meter_quantity) for row in rolls)
 	expected_quantity = flt(job.good_qty) or flt(job.actual_qty_meter)
 	if expected_quantity <= 0 or abs(roll_quantity - expected_quantity) > 0.000001:
 		frappe.throw(
@@ -3635,6 +3725,43 @@ def get_complete_job_context(plan_entry):
 	context.update(completion_quantity_context)
 	context["packing_qr_required"] = False
 	context["is_extrusion_operation"] = is_extrusion_operation(entry)
+	if is_packing_operation and physical_operation_route_active(entry.final_eb_bom_generator):
+		from smart_edge_custom.manufacturing.roll_tracking import get_packing_roll_context, _packing_roll_source_entries
+		from smart_edge_custom.manufacturing.barcode import production_barcode_receiving_enabled
+		packing_context = get_packing_roll_context(entry.name)
+		assigned_roll_ids = frappe.get_all(
+			"SmartEdge Material Allocation",
+			filters={
+				"destination_plan_entry": entry.name,
+				"smart_edge_roll": ["is", "set"],
+				"status": ["in", ["Planned", "Scheduled", "In Process"]],
+			},
+			pluck="smart_edge_roll",
+		)
+		assigned_roll_ids = list(dict.fromkeys(assigned_roll_ids))
+		assigned_rows = frappe.get_all(
+			"SmartEdge Roll",
+			filters={"name": ["in", assigned_roll_ids]} if assigned_roll_ids else {"name": ""},
+			fields=["name", "finished_item", "current_meter_quantity", "source_production_job", "source_production_lot", "roll_sequence", "process_status", "packing_status", "reserved_for_plan_entry"],
+			order_by="roll_sequence asc",
+		)
+		context_rows = []
+		seen_rolls = set()
+		for row in assigned_rows + (packing_context.get("reserved_rolls") or []) + (packing_context.get("eligible_rolls") or []):
+			if row.name in seen_rolls:
+				continue
+			seen_rolls.add(row.name)
+			context_rows.append(row)
+		context["packing_rolls"] = context_rows
+		context["packing_assigned_roll_ids"] = assigned_roll_ids or [row.name for row in packing_context.get("reserved_rolls") or []]
+		source_entries = _packing_roll_source_entries(entry)
+		packed = frappe.get_all("SmartEdge Roll", filters={"source_plan_entry": ["in", source_entries], "process_status": "Packed"}, fields=["current_meter_quantity"])
+		context["packing_previously_packed_qty"] = sum(flt(row.current_meter_quantity) for row in packed)
+		context["packing_available_qc_qty"] = sum(flt(row.current_meter_quantity) for row in (packing_context.get("eligible_rolls") or []))
+		context["packing_received_qty"] = None
+		if production_barcode_receiving_enabled(entry.final_eb_bom_generator):
+			from smart_edge_custom.manufacturing.material_allocation import get_receipt_allocation_balance
+			context["packing_received_qty"] = flt(get_receipt_allocation_balance(entry.name).get("received_quantity"))
 	context["existing_roll_packing_details"] = [
 		{"roll_no": cint(row.roll_no), "meter_quantity": flt(row.meter_quantity)}
 		for row in (job.get("roll_packing_details") or [])
@@ -4208,6 +4335,8 @@ def start_production_job(plan_entry, operator_employee=None, workstation=None, s
 	workstation = workstation or entry.workstation
 	validate_selected_workstation(entry, workstation)
 	validate_start_eligible(entry)
+	from smart_edge_custom.manufacturing.material_allocation import validate_received_material_for_start
+	validate_received_material_for_start(entry)
 	if not qc_entry:
 		operator_employee = get_authenticated_employee(company)
 		if not operator_employee:
@@ -4220,6 +4349,7 @@ def start_production_job(plan_entry, operator_employee=None, workstation=None, s
 	lock_plan_entry(plan_entry)
 	entry.reload()
 	validate_start_eligible(entry)
+	validate_received_material_for_start(entry)
 	material_transfer = None
 	if entry.get("plan_type") == "Required Material":
 		from smart_edge_custom.manufacturing.material_production import ensure_material_transfer
@@ -4266,6 +4396,8 @@ def start_production_job(plan_entry, operator_employee=None, workstation=None, s
 			if job.meta.has_field("material_transfer_stock_entry"):
 				job.material_transfer_stock_entry = material_transfer
 			job.save()
+			from smart_edge_custom.manufacturing.material_allocation import mark_allocations_in_process
+			mark_allocations_in_process(entry.name, job.name)
 			job.sync_plan_entry("In Progress")
 			entry.reload()
 		elif job.status == "In Progress":
@@ -4316,6 +4448,8 @@ def start_production_job(plan_entry, operator_employee=None, workstation=None, s
 	if job.meta.has_field("material_transfer_stock_entry"):
 		job.material_transfer_stock_entry = material_transfer
 	job.insert()
+	from smart_edge_custom.manufacturing.material_allocation import mark_allocations_in_process
+	mark_allocations_in_process(entry.name, job.name)
 	from smart_edge_custom.manufacturing.production_lot import record_qc_hold
 
 	record_qc_hold(job, entry)
@@ -4474,6 +4608,8 @@ def pause_production_job(plan_entry, downtime_reason=None, downtime_remarks=None
 	job = get_open_job(plan_entry)
 	lock_production_job(job.name)
 	job.reload()
+	from smart_edge_custom.manufacturing.material_allocation import validate_received_material_for_start
+	validate_received_material_for_start(entry)
 	job.pause_job(downtime_reason=downtime_reason, downtime_remarks=downtime_remarks)
 	return {"production_job": job.name, "status": job.status}
 
@@ -4514,6 +4650,7 @@ def complete_production_job(
 	remarks=None,
 	roll_count=None,
 	roll_packing_details=None,
+	packing_roll_ids=None,
 ):
 	from smart_edge_custom.smart_edge_custom.doctype.smartedge_production_job.smartedge_production_job import (
 		OUTPUT_QUANTITY_FIELDS,
@@ -4523,9 +4660,45 @@ def complete_production_job(
 	entry = frappe.get_doc("SmartEdge Production Plan Entry", plan_entry)
 	from smart_edge_custom.manufacturing.operator_access import require_plan_entry_access
 	require_plan_entry_access(entry, _("complete"))
-	job = get_open_job(plan_entry, include_completed=True)
-	lock_production_job(job.name)
-	job.reload()
+	# Resolve the Job link without reading the Job row, then acquire its lock
+	# before inspecting status.  Reading the Job first and locking it afterward
+	# lets concurrent completions retain stale snapshots and causes MariaDB 1020
+	# (record changed since last read).
+	linked_job = frappe.db.get_value("SmartEdge Production Plan Entry", plan_entry, "production_job")
+	if linked_job:
+		lock_production_job(linked_job)
+		job = frappe.get_doc("SmartEdge Production Job", linked_job)
+		if hasattr(job, "check_permission"):
+			job.check_permission("write")
+	else:
+		job = get_open_job(plan_entry, include_completed=True)
+		lock_production_job(job.name)
+		job.reload()
+		if hasattr(job, "check_permission"):
+			job.check_permission("write")
+	is_packing = is_packing_plan_entry(entry)
+	packing_selection = None
+	if is_packing and packing_roll_ids:
+		from smart_edge_custom.manufacturing.roll_tracking import _packing_roll_source_entries
+		packing_selection = get_packing_roll_selection(entry, packing_roll_ids)
+		source_entries = _packing_roll_source_entries(entry)
+		packed_quantity = sum(
+			flt(row.current_meter_quantity)
+			for row in frappe.get_all(
+				"SmartEdge Roll",
+				filters={"source_plan_entry": ["in", source_entries], "process_status": "Packed"},
+				fields=["current_meter_quantity"],
+			)
+		)
+		planned_quantity = flt(job.planned_qty_meter) or flt(entry.get("planned_meter"))
+		remaining_quantity = max(planned_quantity - packed_quantity, 0)
+		if packing_selection["meter_quantity"] > remaining_quantity + 0.000001:
+			frappe.throw(_("Selected Packing Rolls exceed the remaining quantity of {0} m.").format(int(remaining_quantity)))
+		actual_qty_meter = round_meter_quantity(packing_selection["meter_quantity"])
+		good_qty = actual_qty_meter
+		rejected_qty = 0
+		rework_qty = 0
+		completion_type = "Full Completion" if abs(actual_qty_meter - remaining_quantity) <= 0.000001 else "Partial Completion"
 	if entry.get("plan_type") != MATERIAL_PLAN_TYPE:
 		actual_qty_meter = round_meter_quantity(
 			parse_output_quantity(actual_qty_meter, _("Actual Completed Qty"), 6)
@@ -4589,7 +4762,7 @@ def complete_production_job(
 		# request (including Kg/scrap-to-meter conversion).
 		validate_roll_packing_details(entry, job, len(roll_rows), roll_rows, actual_qty_meter, enforce_accounting=True)
 	if job.status == "Completed" and entry.get("plan_type") != MATERIAL_PLAN_TYPE:
-		validate_packing_rolls_for_completion(entry, job, completion_type or "Full Completion")
+		validate_packing_rolls_for_completion(entry, job, completion_type or "Full Completion", packing_selection["roll_ids"] if packing_selection else None)
 		is_packing = "pack" in str(entry.get("planning_category") or "").lower() or "pack" in str(entry.get("operation") or "").lower()
 		previous_defer = getattr(frappe.flags, "smartedge_defer_packing_reconciliation", False)
 		if is_packing:
@@ -4606,11 +4779,16 @@ def complete_production_job(
 			create_rolls_for_extrusion(job, entry, roll_rows)
 		if is_packing:
 			from smart_edge_custom.manufacturing.roll_tracking import mark_rolls_packed_for_job
-			mark_rolls_packed_for_job(job.name)
+			mark_rolls_packed_for_job(job.name, packing_selection["roll_ids"] if packing_selection else None)
 			if physical_operation_route_active(entry.final_eb_bom_generator):
 				post_completed_physical_packing(job.name)
 		if entry.get("plan_type") != MATERIAL_PLAN_TYPE and entry.final_eb_bom_generator:
 			update_generator_planning_status(entry.final_eb_bom_generator)
+		from smart_edge_custom.manufacturing.material_allocation import mark_allocations_consumed
+		mark_allocations_consumed(
+			entry.name, job.name,
+			packing_selection["roll_ids"] if is_packing and packing_selection else None,
+		)
 		return {"production_job": job.name, **result}
 	material_result = None
 	if entry.get("plan_type") == "Required Material":
@@ -4677,7 +4855,7 @@ def complete_production_job(
 	if entry.get("plan_type") != MATERIAL_PLAN_TYPE:
 		validate_downstream_quantity(entry, max(flt(job.actual_qty_meter), flt(job.good_qty)))
 	completion_type = completion_type or "Full Completion"
-	validate_packing_rolls_for_completion(entry, job, completion_type)
+	validate_packing_rolls_for_completion(entry, job, completion_type, packing_selection["roll_ids"] if packing_selection else None)
 	if material_result:
 		job.manufacturing_stock_entry = material_result["stock_entry"]
 		job.stock_posted_qty = material_result["quantity"]
@@ -4708,7 +4886,7 @@ def complete_production_job(
 		create_rolls_for_extrusion(job, entry, roll_rows)
 	if is_packing:
 		from smart_edge_custom.manufacturing.roll_tracking import mark_rolls_packed_for_job
-		mark_rolls_packed_for_job(job.name)
+		mark_rolls_packed_for_job(job.name, packing_selection["roll_ids"] if packing_selection else None)
 		if physical_operation_route_active(entry.final_eb_bom_generator):
 			post_completed_physical_packing(job.name)
 	# Re-evaluate the exact linked generator after the job has persisted its
@@ -4716,6 +4894,11 @@ def complete_production_job(
 	# newly completed final operation can trigger final manufacturing posting.
 	if entry.get("plan_type") != MATERIAL_PLAN_TYPE and entry.final_eb_bom_generator:
 		update_generator_planning_status(entry.final_eb_bom_generator)
+	from smart_edge_custom.manufacturing.material_allocation import mark_allocations_consumed
+	mark_allocations_consumed(
+		entry.name, job.name,
+		packing_selection["roll_ids"] if is_packing and packing_selection else None,
+	)
 	if material_result:
 		from smart_edge_custom.manufacturing.material_production import refresh_material_readiness
 		from smart_edge_custom.manufacturing.work_order_sync import sync_work_order_to_planning
@@ -4780,7 +4963,18 @@ def post_completed_physical_packing(production_job):
 
 
 def lock_production_job(production_job):
-	frappe.db.sql("select name from `tabSmartEdge Production Job` where name=%s for update", (production_job,))
+	import time
+	for attempt in range(5):
+		try:
+			frappe.db.sql("select name from `tabSmartEdge Production Job` where name=%s for update", (production_job,))
+			return
+		except frappe.QueryDeadlockError:
+			if attempt == 4:
+				raise
+			# MariaDB 1020 is a transient record-version conflict at the lock
+			# boundary.  Retry the same locking statement; never commit or
+			# unlock the business transaction between attempts.
+			time.sleep(0.05 * (attempt + 1))
 
 
 def get_open_job(plan_entry, include_completed=False):

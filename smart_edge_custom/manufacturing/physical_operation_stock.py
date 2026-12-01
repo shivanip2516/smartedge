@@ -375,11 +375,12 @@ def _wip_warehouse(entry, company, input_lot=None):
 def stock_row(item_code, quantity, warehouse, inward=False):
 	"""Use the same Meter-to-stock conversion as final manufacturing."""
 	from smart_edge_custom.manufacturing.planning import get_required_conversion_factor, validate_stock_item
+	from smart_edge_custom.manufacturing.quantity import round_meter_quantity
 	item = validate_stock_item(item_code)
 	factor = get_required_conversion_factor(item_code, "Meter", item.stock_uom)
 	if flt(quantity) <= 0:
 		frappe.throw(_("Physical operation quantity must be greater than zero."))
-	return {"item_code": item_code, "qty": normalize_posting_quantity(quantity), "uom": "Meter",
+	return {"item_code": item_code, "qty": normalize_posting_quantity(round_meter_quantity(quantity)), "uom": "Meter",
 		"stock_uom": item.stock_uom, "conversion_factor": factor,
 		"t_warehouse" if inward else "s_warehouse": warehouse}
 

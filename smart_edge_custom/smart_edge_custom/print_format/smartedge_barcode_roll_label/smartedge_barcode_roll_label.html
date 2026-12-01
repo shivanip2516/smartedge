@@ -1,0 +1,14 @@
+<style>.se-barcode-label{width:76mm;padding:4mm;font:9pt Arial;color:#000}.se-barcode-label img{display:block;width:68mm;height:18mm;margin:2mm auto}.se-barcode-label h3{margin:0 0 2mm}</style>
+<div class="se-barcode-label">
+<h3>SmartEdge Material Output</h3>
+<div><b>Item:</b> {{ frappe.db.get_value('Item', doc.finished_item, 'item_name') or doc.finished_item }}</div>
+<div><b>Item Code:</b> {{ doc.finished_item }}</div>
+<div><b>Quantity:</b> {{ doc.current_meter_quantity }} Meter</div>
+<div><b>Business Barcode:</b> {{ doc.business_barcode }}</div>
+<img src="{{ get_barcode_svg_data_uri(doc.business_barcode) }}" alt="Business Code 128">
+<div><b>Physical Output:</b> {{ doc.physical_output_id or doc.name }}</div>
+<img src="{{ get_barcode_svg_data_uri(doc.physical_output_id or doc.name) }}" alt="Physical Code 128">
+<div><b>Operation-output Identity:</b> {{ doc.operation_output_identity }}</div>
+<img src="{{ get_barcode_svg_data_uri(doc.operation_output_identity) }}" alt="Operation-output Code 128">
+<div><b>Roll:</b> {{ doc.name }}<br><b>Production Job:</b> {{ doc.source_production_job }}<br><b>Operation:</b> {{ doc.source_operation }}</div>
+</div>

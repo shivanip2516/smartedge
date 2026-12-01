@@ -75,7 +75,8 @@ doctype_js = {
 	"Sales Order": "public/js/sales_order.js",
 	"Workstation": "public/js/workstation.js",
 	"Work Order": "public/js/work_order.js",
-	"SmartEdge Production Lot": "public/js/smartedge_production_lot.js",
+	"SmartEdge Production Lot": ["public/js/smartedge_production_lot.js", "public/js/smartedge_barcode_form.js"],
+	"SmartEdge Roll": "public/js/smartedge_barcode_form.js",
 	"SmartEdge Production Plan Entry": "public/js/smartedge_production_plan_entry.js",
 }
 doctype_list_js = {
@@ -98,7 +99,10 @@ override_doctype_class = {
 }
 
 jinja = {
-	"methods": ["smart_edge_custom.manufacturing.production_lot.get_label_qr_code"],
+	"methods": [
+		"smart_edge_custom.manufacturing.production_lot.get_label_qr_code",
+		"smart_edge_custom.manufacturing.barcode.get_barcode_svg_data_uri",
+	],
 }
 
 # Svg Icons
@@ -236,6 +240,7 @@ doc_events = {
 			"smart_edge_custom.manufacturing.unusable_scrap.prevent_unusable_scrap_cancellation",
 		],
 		"before_validate": [
+			"smart_edge_custom.manufacturing.stock_entry_compat.ensure_stock_entry_type",
 			"smart_edge_custom.manufacturing.operation_batch.reject_operation_batches_in_stock",
 			"smart_edge_custom.manufacturing.unusable_scrap.reject_unusable_scrap_consumption",
 			"smart_edge_custom.manufacturing.batch_manufacturing.validate_batch_stock_entry_quantity",

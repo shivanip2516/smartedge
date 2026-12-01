@@ -480,6 +480,8 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 			qc_required: group.column_operations.some((operation) => operation.qc_required),
 			qc_display_status: get_group_qc_status(group.column_operations),
 		});
+		const barcode_status = !is_material && card.barcode_receiving_mode
+			? `<span class="se-status-pill ${card.barcode_receiving_mode === "Enabled" ? "se-status-planned" : "se-status-cancelled"}">${__("Barcode Receiving")}: ${frappe.utils.escape_html(card.barcode_receiving_mode)}</span>` : "";
 		const expanded = this.expanded_item_cards.has(group.card_key) || this.should_auto_expand_group();
 		const $card = $(
 			`<div class="se-item-card ${category_class} se-${status_class}" data-execution-key="${frappe.utils.escape_html(group.key)}">
@@ -487,6 +489,7 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 					<div class="se-item-statuses">
 						<span class="se-status-pill ${status_class}">${frappe.utils.escape_html(get_status_label(group.status))}</span>
 						${group_qc_badge}
+						${barcode_status}
 					</div>
 					<div class="se-item-identity">
 						<div class="se-item-name" title="${frappe.utils.escape_html(item_name)}">${frappe.utils.escape_html(item_name)}</div>
@@ -498,6 +501,7 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 				${partial_planning_warning}
 				<div class="se-item-quantity">${frappe.utils.escape_html(quantity)}</div>
 				<div class="se-item-meta-grid">
+					<div><span>${__("Barcode Receiving")}</span><strong>${frappe.utils.escape_html(card.barcode_receiving_mode || __("Not configured"))}</strong></div>
 					<div><span>${__("Progress")}</span><strong>${group.completed_count}/${group.total_count} ${__("Completed")}</strong></div>
 					<div><span>${__("Priority")}</span><strong>${frappe.utils.escape_html(group.priority)}</strong></div>
 					<div><span>${__("Workstation")}</span><strong>${frappe.utils.escape_html(workstation)}</strong></div>
@@ -589,6 +593,7 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 		const unusable_scrap_quantity = (value) => se_format_uom_quantity(value, card.unusable_scrap_uom || card.scrap_uom || output_uom);
 		const trace_link = (doctype, name) => `<a href="/app/${doctype}/${encodeURIComponent(name)}">${frappe.utils.escape_html(name)}</a>`;
 		const qc_badge = get_qc_badge_html(card);
+		const barcode_mode_badge = "";
 		const fg_details = card.plan_type !== "Required Material" ? `
 			<div><span>${__("Finished Goods Item")}</span><strong>${frappe.utils.escape_html(card.finished_item || "")}</strong></div>
 			<div><span>${__("Item Name")}</span><strong>${frappe.utils.escape_html(card.item_name || "")}</strong></div>
@@ -613,6 +618,15 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 		const material_details = card.material_stock_entry ? `
 			<div><span>${__("Material Stock Entry")}</span><strong>${trace_link("stock-entry", card.material_stock_entry)} (${frappe.utils.escape_html(card.material_stock_entry_purpose || "")}, ${frappe.utils.escape_html(card.material_stock_entry_status || "")})</strong></div>
 			${(card.material_stock_consumption || []).map((material) => `<div><span>${frappe.utils.escape_html(material.item_code || "")} / ${frappe.utils.escape_html(material.batch_no || "")}</span><strong>${se_format_uom_quantity(material.quantity_consumed, material.uom)} ${__("consumed")} · ${se_format_uom_quantity(material.remaining_quantity, material.uom)} ${__("remaining")}</strong></div>`).join("")}` : "";
+		const receiving_details = card.barcode_receiving_enabled ? `
+			<div><span>${__("Barcode Receiving Mode")}</span><strong>${__(card.barcode_receiving_mode || "Enabled")}</strong></div>
+			<div><span>${__("Source Operation")}</span><strong>${frappe.utils.escape_html(card.previous_operation_lot ? card.previous_operation_lot : (card.released_from_plan_entry || __("Previous mandatory operation")))}</strong></div>
+			<div><span>${__("Incoming Quantity")}</span><strong>${operation_quantity(card.incoming_quantity)}</strong></div>
+			<div><span>${__("Received Quantity")}</span><strong>${operation_quantity(card.received_quantity)}</strong></div>
+			<div><span>${__("Awaiting Receipt")}</span><strong>${operation_quantity(card.awaiting_receipt_quantity)}</strong></div>
+			<div><span>${__("Allocated Quantity")}</span><strong>${operation_quantity(card.allocated_quantity)}</strong></div>
+			<div><span>${__("Available for Planning")}</span><strong>${operation_quantity(card.available_for_planning)}</strong></div>` : "";
+		const receiving_mode_details = "";
 		const qc_details = card.qc_required ? `
 			<div><span>${__("QC Checkpoint")}</span><strong>${frappe.utils.escape_html(card.qc_checkpoint_operation || card.operation || "")}</strong></div>
 			<div><span>${__("QC Status")}</span><strong>${frappe.utils.escape_html(card.qc_display_status || "QC Pending")}</strong></div>
@@ -644,6 +658,7 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 							<span class="se-operation-statuses">
 								<span class="se-status-pill ${status_class}">${frappe.utils.escape_html(get_status_label(status))}</span>
 								${qc_badge}
+							${barcode_mode_badge}
 							</span>
 							<span class="se-operation-name">${frappe.utils.escape_html(operation_label)}</span>${saved_lot_link}
 						</span>
@@ -664,6 +679,8 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 						${card.shift ? `<div><span>${__("Shift")}</span><strong>${frappe.utils.escape_html(card.shift)}</strong></div>` : ""}
 						${lot_details}
 						${material_details}
+						${receiving_details}
+						${receiving_mode_details}
 						${qc_details}
 					</div>
 					<div class="se-operation-state">${this.get_status_line_html(card, planned_time, status_class)}</div>
@@ -673,6 +690,7 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 							<button class="btn btn-xs btn-default se-icon-btn se-more" aria-label="${__("More actions")}" title="${__("More actions")}">⋯</button>
 							<ul class="dropdown-menu dropdown-menu-right">
 								<li><a class="dropdown-item se-view" href="#">${__("View Details")}</a></li>
+								${card.barcode_receiving_enabled ? `<li><a class="dropdown-item se-receive-material" href="#">${__("Receive Material")}</a></li>` : ""}
 								${card.plan_type === "Required Material" && !card.work_order_missing ? `<li><a class="dropdown-item se-open-work-order" href="#">${__("Open Work Order")}</a></li>` : ""}
 								${can_manage_planning ? `<li><a class="dropdown-item se-edit" href="#">${__("Edit Schedule")}</a></li>` : ""}
 								${can_manage_planning && card.plan_type !== "Required Material" ? `<li><a class="dropdown-item se-plan-all" href="#">${__("Plan Full Route")}</a></li>` : ""}
@@ -715,6 +733,8 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 				? frappe.set_route("Form", "SmartEdge Production Plan Entry", card.id)
 				: this.open_production_drawer(card.production, card)
 		);
+		$row.find(".se-receive-material").on("click", () => this.open_receive_dialog(card));
+		$row.find(".se-receive-material-primary").on("click", () => this.open_receive_dialog(card));
 		$row.find(".se-open-work-order").on("click", () => frappe.set_route("Form", "Work Order", card.work_order));
 		$row.find(".se-edit, .se-plan").on("click", () => this.open_schedule_dialog(card, card.planned_date || this.state.week_start));
 		$row.find(".se-plan-remaining").on("click", () => this.plan_remaining_packing(card));
@@ -730,6 +750,67 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 		$row.find(".se-qc-resubmit").on("click", () => this.resubmit_qc_rework(card));
 		$row.find(".se-qc-view").on("click", () => this.view_qc(card));
 		return $row;
+	}
+
+	async open_receive_dialog(card) {
+		if (!card.barcode_receiving_enabled) return;
+		let receiving_context = (await frappe.call({
+			method: "smart_edge_custom.manufacturing.material_receiving.get_receiving_context",
+			args: { destination_plan_entry: card.id },
+		})).message || { candidates: [], received_quantity: 0, pending_quantity: 0 };
+		const dialog = new frappe.ui.Dialog({
+			title: __("Receive Material"),
+			fields: [
+				{ fieldtype: "HTML", fieldname: "receiving_summary", options: "" },
+				{ fieldtype: "Data", fieldname: "receiving_barcode", label: __("Scan / Enter Barcode"), description: __("Scan a physical identity, or enter a business barcode and choose the exact physical output when it is ambiguous.") },
+				{ fieldtype: "HTML", fieldname: "receiving_candidates", options: "" },
+			],
+			primary_action_label: __("Close"),
+			primary_action: () => dialog.hide(),
+		});
+		const render = () => {
+			const rows = receiving_context.candidates || [];
+			dialog.fields_dict.receiving_barcode?.$wrapper.toggle(flt(receiving_context.pending_quantity) > 0.000001);
+			dialog.fields_dict.receiving_summary.$wrapper.html(`<div class="se-receiving-summary"><strong>${__("Incoming")}: ${se_format_meter((receiving_context.received_quantity || 0) + (receiving_context.pending_quantity || 0))} m</strong> · <strong>${__("Received")}: ${se_format_meter(receiving_context.received_quantity || 0)} m</strong> · <strong>${__("Pending")}: ${se_format_meter(receiving_context.pending_quantity || 0)} m</strong></div>`);
+			dialog.fields_dict.receiving_candidates.$wrapper.html(`<div class="se-receiving-candidate-table"><table class="table table-bordered"><thead><tr><th>${__("Roll / Lot")}</th><th>${__("Barcode")}</th><th>${__("Expected")}</th><th>${__("Received")}</th><th>${__("Status")}</th><th></th></tr></thead><tbody>${rows.map((row) => { const packed = Boolean(row.is_packed); return `<tr class="${packed ? "se-receiving-completed" : ""}"><td>${frappe.utils.escape_html(row.name)}</td><td>${row.pending_quantity > 0 && !packed ? `<input type="text" class="form-control input-sm se-receive-row-barcode" data-physical="${frappe.utils.escape_html(row.unique_physical_identity)}" placeholder="${frappe.utils.escape_html(row.unique_physical_identity)}">` : "—"}</td><td>${se_format_uom_quantity(row.source_quantity, row.uom)}</td><td>${se_format_uom_quantity(row.received_quantity, row.uom)}</td><td>${frappe.utils.escape_html(row.receiving_status || "Awaiting Receipt")}</td><td>${row.pending_quantity > 0 && !packed ? `<button type="button" class="btn btn-xs btn-primary se-receive-row-action" disabled data-physical="${frappe.utils.escape_html(row.unique_physical_identity)}">${__("Receive")}</button>` : ""}</td></tr>`; }).join("")}</tbody></table>${!rows.some((row) => row.pending_quantity > 0) ? `<div class="text-muted se-receiving-complete-note">${__("All eligible material is already received; completed rolls remain read-only.")}</div>` : ""}</div>`);
+			dialog.fields_dict.receiving_candidates.$wrapper.find(".se-receive-row-action").on("click", (event) => {
+				const $row = $(event.currentTarget).closest("tr");
+				receive_row(event.currentTarget.dataset.physical, $row.find(".se-receive-row-barcode").val());
+			});
+			dialog.fields_dict.receiving_candidates.$wrapper.find(".se-receive-row-barcode").on("input", (event) => {
+				$(event.currentTarget).closest("tr").find(".se-receive-row-action").prop("disabled", !String(event.currentTarget.value || "").trim());
+			});
+			dialog.fields_dict.receiving_candidates.$wrapper.find(".se-receive-row-barcode").on("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); receive_scanned(event.currentTarget.value); } });
+		};
+		const receive_row = async (physical, scanned_barcode) => {
+			const row = (receiving_context.candidates || []).find((candidate) => candidate.unique_physical_identity === physical);
+			if (!row || row.pending_quantity <= 0) return;
+			scanned_barcode = String(scanned_barcode || "").trim();
+			if (!scanned_barcode) return;
+			try {
+				await frappe.call({ method: "smart_edge_custom.manufacturing.material_receiving.confirm_material_receipt", args: { destination_plan_entry: card.id, business_barcode: scanned_barcode, unique_physical_identity: physical, operation_output_identity: row.operation_output_identity, received_quantity: row.pending_quantity, idempotency_key: `board-receipt-${card.id}-${physical}-${row.pending_quantity}` } });
+				receiving_context = (await frappe.call({ method: "smart_edge_custom.manufacturing.material_receiving.get_receiving_context", args: { destination_plan_entry: card.id } })).message || receiving_context;
+				render();
+				 dialog.fields_dict.receiving_barcode.$input?.val("").focus();
+			} catch (error) { frappe.msgprint({ title: __("Material Receipt Rejected"), indicator: "red", message: get_server_error_message(error, __("The material receipt could not be confirmed.")) }); }
+		};
+		const receive_scanned = async (barcode) => {
+			barcode = String(barcode || "").trim();
+			if (!barcode) return;
+			try {
+				let response;
+				try { response = await frappe.call({ method: "smart_edge_custom.manufacturing.material_receiving.scan_physical_barcode", args: { destination_plan_entry: card.id, physical_barcode: barcode } }); }
+				catch (error) { response = await frappe.call({ method: "smart_edge_custom.manufacturing.material_receiving.scan_business_barcode", args: { destination_plan_entry: card.id, business_barcode: barcode } }); }
+				const candidates = response.message?.candidates || [response.message];
+				if (candidates.length !== 1) { frappe.msgprint({ title: __("Physical Output Selection Required"), message: __("The business barcode matches multiple outputs. Select the exact row and scan its physical identity."), indicator: "orange" }); return; }
+				await receive_row(candidates[0].unique_physical_identity, barcode);
+			} catch (error) { frappe.msgprint({ title: __("Barcode Not Received"), indicator: "red", message: get_server_error_message(error, __("The barcode did not identify an eligible physical output.")) }); }
+		};
+		dialog.show();
+		dialog.$wrapper.find(".modal-dialog").addClass("se-wide-dialog");
+		dialog.fields_dict.receiving_barcode.$input?.on("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); receive_scanned(event.currentTarget.value); } });
+		dialog.fields_dict.receiving_barcode.$input?.focus();
+		render();
 	}
 
 	async open_change_operator_dialog(card) {
@@ -933,6 +1014,9 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 				duration_hours: args.duration_hours,
 				override_capacity: args.override_capacity,
 				roll_ids: args.roll_ids,
+				material_receipt_ids: args.material_receipt_ids,
+				operation_output_identities: args.operation_output_identities,
+				physical_output_identities: args.physical_output_identities,
 			},
 			error_handlers: get_planning_error_handlers(),
 		});
@@ -1173,6 +1257,11 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 		const status = get_card_status(card);
 		const qc_status = card.qc_status;
 		const can_manage_planning = Boolean(this.state.board?.can_manage_planning);
+		const receive_button = card.barcode_receiving_enabled && !["Completed", "Cancelled"].includes(status)
+			? `<button class="btn btn-xs btn-default se-receive-material-primary">▣ ${__("Scan / Receive Material")}</button>` : "";
+		if (card.barcode_receiving_enabled && !["Completed", "Cancelled"].includes(status) && flt(card.awaiting_receipt_quantity) > 0) {
+			return `<button class="btn btn-xs btn-primary se-receive-material-primary">▣ ${__("Scan / Receive Material")}</button>`;
+		}
 		if (card.is_qc && !is_pending) {
 			if (!card.qc_can_review) {
 				return `<button class="btn btn-xs btn-default" disabled>${__("QC Action Restricted")}</button>`;
@@ -1210,8 +1299,8 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 		}
 		if (is_pending) {
 			return can_manage_planning
-				? `<button class="btn btn-xs btn-primary se-plan">${__("Plan")}</button>`
-				: `<button class="btn btn-xs btn-default" disabled>${__("Awaiting Planning")}</button>`;
+				? `${receive_button}<button class="btn btn-xs btn-primary se-plan">${__("Plan")}</button>`
+				: `${receive_button}<button class="btn btn-xs btn-default" disabled>${__("Awaiting Planning")}</button>`;
 		}
 		if (status === "In Progress") {
 			return `
@@ -1347,6 +1436,11 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 			: site_now.time;
 		const default_duration = card.duration_hours || 1;
 		const workstation_editable = !card.workstation || can_change_workstation(card);
+		const receiving_enabled = Boolean(card.barcode_receiving_enabled && !changing_workstation);
+		let receiving_context = receiving_enabled ? (await frappe.call({
+			method: "smart_edge_custom.manufacturing.material_receiving.get_receiving_context",
+			args: { destination_plan_entry: card.id },
+		})).message || { candidates: [], received_quantity: 0, pending_quantity: 0 } : null;
 		const is_packing = String(card.category || card.planning_category || "").toLowerCase() === "packing"
 			|| String(card.operation || "").toLowerCase().includes("pack");
 		let packing_roll_context = null;
@@ -1360,10 +1454,23 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 			packing_roll_context = roll_response.message || { eligible_rolls: [], reserved_rolls: [] };
 			selected_packing_roll_ids = (packing_roll_context.reserved_rolls || []).map((row) => row.name);
 		}
+		let selected_received_physical_ids = new Set(
+			(receiving_context?.candidates || [])
+				.filter((row) => flt(row.received_quantity) > 0 && flt(row.pending_quantity) <= 0.000001)
+			.filter((row) => !row.is_packed)
+			.map((row) => row.unique_physical_identity)
+				.filter(Boolean)
+		);
 		const dialog = new frappe.ui.Dialog({
 			title: changing_workstation ? __("Change Workstation") : __("Plan Operation"),
 			fields: [
 				{ fieldtype: "Data", fieldname: "operation", label: __("Operation"), read_only: 1, default: card.operation },
+				...(receiving_enabled ? [
+					{ fieldtype: "Section Break", label: __("Material Receiving") },
+					{ fieldtype: "HTML", fieldname: "receiving_summary", options: "" },
+					{ fieldtype: "Data", fieldname: "receiving_barcode", label: __("Scan / Enter Barcode"), description: __("Scan a physical identity for an unambiguous receipt, or enter a business barcode and select the exact roll/lot.") },
+					{ fieldtype: "HTML", fieldname: "receiving_candidates", options: "" },
+				] : []),
 				{ fieldtype: "Date", fieldname: "planned_date", label: __("Date"), reqd: 1, default: default_date },
 				{
 					fieldtype: "Link",
@@ -1414,6 +1521,11 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 					frappe.msgprint({ title: __("Packing Rolls Required"), indicator: "red", message: __("Select at least one QC-approved whole roll.") });
 					return;
 				}
+				const selected_received_rows = (receiving_context?.candidates || []).filter((row) => selected_received_physical_ids.has(row.unique_physical_identity));
+				if (receiving_enabled && !selected_received_rows.length) {
+					frappe.msgprint({ title: __("Received Material Required"), indicator: "red", message: __("Select at least one fully received physical output before scheduling.") });
+					return;
+				}
 				const scheduled = await this.schedule_with_capacity_check({
 							plan_entry: card.id,
 							planned_date: values.planned_date,
@@ -1425,14 +1537,94 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 							override_sequence: values.override_sequence,
 							override_capacity: values.override_capacity,
 							roll_ids: is_packing ? JSON.stringify(selected_packing_roll_ids) : undefined,
+							material_receipt_ids: receiving_enabled ? JSON.stringify([...new Set(selected_received_rows.flatMap((row) => row.material_receipt_ids || []))]) : undefined,
+							operation_output_identities: receiving_enabled ? JSON.stringify([...new Set(selected_received_rows.map((row) => row.operation_output_identity).filter(Boolean))]) : undefined,
+							physical_output_identities: receiving_enabled ? JSON.stringify(selected_received_rows.map((row) => row.unique_physical_identity).filter(Boolean)) : undefined,
 				});
 				if (!scheduled) return;
 				dialog.hide();
 				await this.refresh();
 			},
 		});
+		let receiving_schedule_ready = !receiving_enabled || selected_received_physical_ids.size > 0;
+		const render_receiving_context = () => {
+			if (!receiving_enabled) return;
+			const rows = receiving_context?.candidates || [];
+			dialog.fields_dict.receiving_barcode?.$wrapper.toggle(flt(receiving_context?.pending_quantity) > 0.000001);
+			dialog.fields_dict.receiving_candidates?.$wrapper.prev(".se-receive-scanned").toggle(flt(receiving_context?.pending_quantity) > 0.000001);
+			const selected_quantity = rows.filter((row) => selected_received_physical_ids.has(row.unique_physical_identity)).reduce((sum, row) => sum + flt(row.received_quantity), 0);
+			dialog.fields_dict.receiving_summary.$wrapper.html(`<div class="se-receiving-summary"><strong>${__("Received")}: ${se_format_meter(receiving_context?.received_quantity || 0)} m</strong> · <strong>${__("Pending")}: ${se_format_meter(receiving_context?.pending_quantity || 0)} m</strong> · <strong>${__("Selected for Planning")}: ${se_format_meter(selected_quantity)} m</strong></div>`);
+			dialog.fields_dict.receiving_candidates.$wrapper.html(`<div class="se-receiving-candidate-table"><table class="table table-bordered"><thead><tr><th>${__("Select")}</th><th>${__("Roll / Lot")}</th><th>${__("Barcode")}</th><th>${__("Source")}</th><th>${__("Expected")}</th><th>${__("Received")}</th><th>${__("Status")}</th></tr></thead><tbody>${rows.map((row) => { const packed = Boolean(row.is_packed); const received = row.pending_quantity <= 0.000001 && row.received_quantity > 0; return `<tr class="${packed ? "se-receiving-completed" : ""}"><td>${received && !packed ? `<input type="checkbox" class="se-plan-received-check" data-physical="${frappe.utils.escape_html(row.unique_physical_identity)}" ${selected_received_physical_ids.has(row.unique_physical_identity) ? "checked" : ""}>` : packed ? "✓" : "—"}</td><td>${frappe.utils.escape_html(row.name)}</td><td>${row.pending_quantity > 0 && !packed ? `<input type="text" class="form-control input-sm se-plan-receive-row-barcode" data-physical="${frappe.utils.escape_html(row.unique_physical_identity)}" placeholder="${frappe.utils.escape_html(row.unique_physical_identity)}">` : "—"}</td><td>${frappe.utils.escape_html(row.source_operation || "")}</td><td>${se_format_uom_quantity(row.source_quantity, row.uom)}</td><td>${se_format_uom_quantity(row.received_quantity, row.uom)}</td><td>${frappe.utils.escape_html(row.receiving_status || "Awaiting Receipt")}</td></tr>`; }).join("")}</tbody></table>${!rows.length ? `<div class="text-muted">${__("No eligible incoming rolls or Production Lots are available yet.")}</div>` : ""}</div>`);
+			dialog.fields_dict.receiving_candidates.$wrapper.find(".se-plan-received-check").on("change", (event) => {
+				const physical = event.currentTarget.dataset.physical;
+				if (event.currentTarget.checked) selected_received_physical_ids.add(physical);
+				else selected_received_physical_ids.delete(physical);
+				receiving_schedule_ready = selected_received_physical_ids.size > 0;
+				render_receiving_context();
+				refresh_capacity_summary();
+			});
+			dialog.fields_dict.receiving_candidates.$wrapper.find(".se-receive-candidate").on("click", async (event) => {
+				const $row = $(event.currentTarget).closest("tr");
+				const physical = event.currentTarget.dataset.physical;
+				await receive_candidate(physical, $row.find(".se-plan-receive-row-barcode").val());
+			});
+			dialog.fields_dict.receiving_candidates.$wrapper.find(".se-plan-receive-row-barcode").on("input", (event) => {
+				$(event.currentTarget).closest("tr").find(".se-receive-candidate").prop("disabled", !String(event.currentTarget.value || "").trim());
+			});
+			dialog.fields_dict.receiving_candidates.$wrapper.find(".se-plan-receive-row-barcode").on("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); receive_scanned(event.currentTarget.value); } });
+			receiving_schedule_ready = selected_received_physical_ids.size > 0;
+			const primary = dialog.get_primary_btn && dialog.get_primary_btn();
+			primary?.prop("disabled", !receiving_schedule_ready);
+		};
+		const receive_candidate = async (physical_identity, scanned_barcode) => {
+			try {
+				const row = (receiving_context?.candidates || []).find((candidate) => candidate.unique_physical_identity === physical_identity);
+				if (!row || row.pending_quantity <= 0) frappe.throw(__("This physical output has already been received."));
+				scanned_barcode = String(scanned_barcode || "").trim();
+				if (!scanned_barcode) frappe.throw(__("Scan or enter the barcode for the selected physical output."));
+				await frappe.call({
+					method: "smart_edge_custom.manufacturing.material_receiving.confirm_material_receipt",
+					args: { destination_plan_entry: card.id, business_barcode: scanned_barcode, unique_physical_identity: physical_identity, operation_output_identity: row.operation_output_identity, received_quantity: row.pending_quantity, idempotency_key: `plan-receipt-${card.id}-${physical_identity}-${row.pending_quantity}` },
+				});
+				receiving_context = (await frappe.call({ method: "smart_edge_custom.manufacturing.material_receiving.get_receiving_context", args: { destination_plan_entry: card.id } })).message || receiving_context;
+				render_receiving_context();
+				dialog.fields_dict.receiving_barcode.$input?.val("").focus();
+				refresh_capacity_summary();
+			} catch (error) {
+				frappe.msgprint({ title: __("Material Receipt Rejected"), indicator: "red", message: get_server_error_message(error, __("The material receipt could not be confirmed.")) });
+			}
+		};
+		const receive_scanned_barcode = async () => {
+			const barcode = String(dialog.get_value("receiving_barcode") || "").trim();
+			if (!barcode) return;
+			try {
+				let response;
+				try {
+					response = await frappe.call({ method: "smart_edge_custom.manufacturing.material_receiving.scan_physical_barcode", args: { destination_plan_entry: card.id, physical_barcode: barcode } });
+				} catch (physical_error) {
+					response = await frappe.call({ method: "smart_edge_custom.manufacturing.material_receiving.scan_business_barcode", args: { destination_plan_entry: card.id, business_barcode: barcode } });
+				}
+				const candidates = response.message?.candidates || [response.message];
+				if (candidates.length !== 1) {
+					dialog.fields_dict.receiving_candidates.$wrapper.prepend(`<div class="alert alert-warning">${__("Business barcode is ambiguous. Select one physical roll or Production Lot from the table.")}</div>`);
+					return;
+				}
+				await receive_candidate(candidates[0].unique_physical_identity);
+			} catch (error) {
+				frappe.msgprint({ title: __("Barcode Not Received"), indicator: "red", message: get_server_error_message(error, __("The barcode did not identify an eligible physical output.")) });
+			}
+		};
 		normalize_time_control(dialog.fields_dict.planned_start);
 		dialog.show();
+		dialog.$wrapper.find(".modal-dialog").addClass("se-wide-dialog");
+		if (receiving_enabled) {
+			dialog.fields_dict.receiving_candidates.$wrapper.before(`<button type="button" class="btn btn-sm btn-primary se-receive-scanned" disabled>${__("Receive")}</button>`);
+			dialog.fields_dict.receiving_candidates.$wrapper.find(".se-receive-scanned").on("click", receive_scanned_barcode);
+			dialog.fields_dict.receiving_barcode.$input?.on("input", (event) => dialog.fields_dict.receiving_candidates.$wrapper.find(".se-receive-scanned").prop("disabled", !String(event.currentTarget.value || "").trim()));
+			dialog.fields_dict.receiving_barcode.$input?.on("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); receive_scanned_barcode(); } });
+			dialog.fields_dict.receiving_barcode.$input?.focus();
+			render_receiving_context();
+		}
 		if (is_packing) {
 			const rolls = [
 				...(packing_roll_context?.eligible_rolls || []),
@@ -1473,7 +1665,7 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 		const set_schedule_button_state = (projection) => {
 			const primary_button = dialog.get_primary_btn && dialog.get_primary_btn();
 			if (!primary_button) return;
-			const enabled = capacity_projection_is_schedulable(projection);
+			const enabled = receiving_schedule_ready && capacity_projection_is_schedulable(projection);
 			primary_button.prop("disabled", !enabled);
 			primary_button.attr(
 				"title",
@@ -1495,6 +1687,9 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 						duration_hours: values.duration_hours,
 						override_capacity: values.override_capacity,
 						roll_ids: is_packing ? JSON.stringify(selected_packing_roll_ids) : undefined,
+						material_receipt_ids: receiving_enabled ? JSON.stringify((receiving_context?.candidates || []).filter((row) => selected_received_physical_ids.has(row.unique_physical_identity)).flatMap((row) => row.material_receipt_ids || [])) : undefined,
+						operation_output_identities: receiving_enabled ? JSON.stringify((receiving_context?.candidates || []).filter((row) => selected_received_physical_ids.has(row.unique_physical_identity)).map((row) => row.operation_output_identity).filter(Boolean)) : undefined,
+						physical_output_identities: receiving_enabled ? JSON.stringify((receiving_context?.candidates || []).filter((row) => selected_received_physical_ids.has(row.unique_physical_identity)).map((row) => row.unique_physical_identity).filter(Boolean)) : undefined,
 					},
 				});
 				if (request_id !== capacity_request) return;
@@ -1799,6 +1994,13 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 		let completion_quantity_error = quantity_calculation_enabled;
 		let completion_quantity_error_message = null;
 		const roll_packing_enabled = Boolean(context.is_extrusion_operation && !is_material);
+		const packing_roll_selection_enabled = Boolean(context.packing_rolls?.length && !is_material);
+		// The planning selection is persisted by the server in active material
+		// allocations.  Carry that assignment into completion automatically;
+		// the operator may still narrow it only when partial completion is needed.
+		let selected_packing_roll_ids = (context.packing_assigned_roll_ids || []).length
+			? [...new Set(context.packing_assigned_roll_ids)]
+			: (context.packing_rolls || []).filter((row) => row.reserved_for_plan_entry).map((row) => row.name);
 		let roll_quantities = [];
 		let previous_roll_count = 1;
 		let roll_input_rendering = false;
@@ -1842,6 +2044,11 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 					reqd: 1,
 					default: "Full Completion",
 				},
+				...(packing_roll_selection_enabled ? [
+					{ fieldtype: "Section Break", label: __("QC-approved Rolls for Packing") },
+					{ fieldtype: "HTML", fieldname: "packing_roll_selection", options: "" },
+					{ fieldtype: "Float", fieldname: "packing_selected_qty", label: __("Selected Roll Quantity (m)"), precision: "0", read_only: 1, default: 0 },
+				] : []),
 				{
 					fieldtype: "Float",
 					fieldname: "actual_qty_meter",
@@ -1901,6 +2108,20 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 				// Read the dialog at click time.  The callback argument can be a stale
 				// snapshot when calculated fields have just refreshed.
 				const current_values = dialog.get_values() || values || {};
+				if (packing_roll_selection_enabled) {
+					const selected_qty = (context.packing_rolls || []).filter((row) => selected_packing_roll_ids.includes(row.name)).reduce((sum, row) => sum + flt(row.current_meter_quantity), 0);
+					if (!selected_qty) {
+						frappe.msgprint({ title: __("Packing Rolls Required"), message: __("Select at least one QC-approved roll."), indicator: "red" });
+						return;
+					}
+					current_values.actual_qty_meter = se_round_meter(selected_qty);
+					current_values.good_qty = current_values.actual_qty_meter;
+					if (meter_to_kg_factor > 0) {
+						current_values.actual_qty_kg = current_values.actual_qty_meter * meter_to_kg_factor;
+						current_values.good_qty_kg = current_values.actual_qty_kg;
+					}
+					current_values.completion_type = selected_qty < flt(context.planned_qty_meter) - flt(context.packing_previously_packed_qty) ? "Partial Completion" : "Full Completion";
+				}
 				const meter_field = dialog.get_field("actual_qty_meter");
 				const actual_meter = read_meter_field_value(meter_field);
 				if (actual_meter === undefined) {
@@ -1967,6 +2188,7 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 							remarks: current_values.remarks,
 							roll_count: roll_details?.roll_count,
 							roll_packing_details: roll_details ? JSON.stringify(roll_details.rows) : undefined,
+							packing_roll_ids: packing_roll_selection_enabled ? JSON.stringify(selected_packing_roll_ids) : undefined,
 						},
 					};
 					if (quantity_calculation_enabled) {
@@ -1987,6 +2209,19 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 				}
 			},
 		});
+		const render_packing_roll_selection = () => {
+			if (!packing_roll_selection_enabled) return;
+			const rolls = [...new Map((context.packing_rolls || []).map((row) => [row.name, row])).values()];
+			const selected = new Set(selected_packing_roll_ids);
+			const selected_qty = rolls.filter((row) => selected.has(row.name)).reduce((sum, row) => sum + flt(row.current_meter_quantity), 0);
+			dialog.set_value("packing_selected_qty", selected_qty);
+			dialog.fields_dict.packing_roll_selection.$wrapper.html(`<div class="se-packing-completion-summary"><strong>${__("Released")}: ${se_format_meter(context.planned_qty_meter)} m</strong> · ${__("Previously Packed")}: ${se_format_meter(context.packing_previously_packed_qty)} m · ${__("QC Available")}: ${se_format_meter(context.packing_available_qc_qty)} m${context.packing_received_qty != null ? ` · ${__("Received")}: ${se_format_meter(context.packing_received_qty)} m` : ""} · ${__("Remaining")}: ${se_format_meter(Math.max(flt(context.planned_qty_meter) - flt(context.packing_previously_packed_qty), 0))} m</div><table class="table table-bordered"><thead><tr><th></th><th>${__("Roll")}</th><th>${__("Quantity (m)")}</th><th>${__("Status")}</th></tr></thead><tbody>${rolls.map((row) => `<tr><td><input type="checkbox" class="se-packing-completion-roll" data-roll-id="${frappe.utils.escape_html(row.name)}" ${selected.has(row.name) ? "checked" : ""}></td><td>${frappe.utils.escape_html(row.name)}</td><td>${se_format_meter(row.current_meter_quantity)}</td><td>${frappe.utils.escape_html(row.process_status || "Available")}</td></tr>`).join("")}</tbody></table>`);
+			dialog.fields_dict.packing_roll_selection.$wrapper.find(".se-packing-completion-roll").on("change", (event) => {
+				const roll_id = event.currentTarget.dataset.rollId;
+				selected_packing_roll_ids = event.currentTarget.checked ? [...new Set([...selected_packing_roll_ids, roll_id])] : selected_packing_roll_ids.filter((id) => id !== roll_id);
+				render_packing_roll_selection();
+			});
+		};
 		const set_roll_message = (message, indicator = "muted") => {
 			const wrapper = dialog.fields_dict.roll_packing_message?.$wrapper;
 			if (wrapper) wrapper.html(message ? `<div class="text-${indicator}">${frappe.utils.escape_html(message)}</div>` : "");
@@ -2108,6 +2343,7 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 			}
 		}
 		dialog.show();
+		render_packing_roll_selection();
 		if (roll_packing_enabled) render_roll_inputs(1);
 		const set_completion_quantity_message = (message, indicator = "muted") => {
 			const $help = dialog.fields_dict.good_qty_kg?.$wrapper?.find(".help-box");

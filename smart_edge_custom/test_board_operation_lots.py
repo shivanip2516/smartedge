@@ -41,7 +41,13 @@ class TestBoardOperationLots(unittest.TestCase):
 				"actual_start": frappe.utils.now_datetime(), "planned_qty_meter": entry.production_quantity,
 			}).insert()
 			self.assertFalse(frappe.db.exists("SmartEdge Production Lot", {"production_job": job.name}))
-			result = complete_production_job(name, actual_qty_meter=10, actual_qty_kg=10, good_qty=10)
+			completion_args = {"actual_qty_meter": 10, "actual_qty_kg": 10, "good_qty": 10}
+			if str(entry.operation or "").strip().lower() == "extrusion":
+				# Extrusion completion deliberately requires explicit physical-roll
+				# allocation; this board fixture must provide that synthetic input.
+				completion_args.update({"roll_count": 1,
+					"roll_packing_details": [{"roll_no": 1, "meter_quantity": 10}]})
+			result = complete_production_job(name, **completion_args)
 			lot = frappe.get_doc("SmartEdge Production Lot", result["production_lot"])
 			lots.append(lot.name)
 			self.assertEqual(lot.production_job, job.name)

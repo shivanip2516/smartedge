@@ -1,0 +1,35 @@
+{
+ "autoname": "SEA-.YYYY.-.#####",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "module": "smart_edge_custom",
+ "name": "SmartEdge Material Allocation",
+ "field_order": ["production","destination_plan_entry","destination_operation_row","destination_workstation","source_production_job","source_production_lot","source_operation_row","smart_edge_roll","non_roll_production_lot","unique_physical_identity","operation_output_identity","quantity","uom","status","production_job","idempotency_key","remarks"],
+ "fields": [
+  {"fieldname":"production","fieldtype":"Link","label":"Production","options":"Final EB BOM Generator","read_only":1,"reqd":1},
+  {"fieldname":"destination_plan_entry","fieldtype":"Link","label":"Destination Plan Entry","options":"SmartEdge Production Plan Entry","read_only":1,"reqd":1,"in_list_view":1},
+  {"fieldname":"destination_operation_row","fieldtype":"Data","label":"Destination Operation Row","read_only":1,"reqd":1},
+  {"fieldname":"destination_workstation","fieldtype":"Link","label":"Destination Workstation","options":"Workstation","read_only":1},
+  {"fieldname":"source_production_job","fieldtype":"Link","label":"Source Production Job","options":"SmartEdge Production Job","read_only":1,"reqd":1},
+  {"fieldname":"source_production_lot","fieldtype":"Link","label":"Source Production Lot","options":"SmartEdge Production Lot","read_only":1},
+  {"fieldname":"source_operation_row","fieldtype":"Data","label":"Source Operation Row","read_only":1,"reqd":1},
+  {"fieldname":"smart_edge_roll","fieldtype":"Link","label":"SmartEdge Roll","options":"SmartEdge Roll","read_only":1},
+  {"fieldname":"non_roll_production_lot","fieldtype":"Link","label":"Production Lot","options":"SmartEdge Production Lot","read_only":1},
+  {"fieldname":"unique_physical_identity","fieldtype":"Data","label":"Unique Physical Identity","read_only":1,"reqd":1},
+  {"fieldname":"operation_output_identity","fieldtype":"Data","label":"Operation-output Identity","read_only":1,"reqd":1,"in_list_view":1},
+  {"fieldname":"quantity","fieldtype":"Float","label":"Allocated Quantity","read_only":1,"reqd":1,"in_list_view":1},
+  {"fieldname":"uom","fieldtype":"Link","label":"UOM","options":"UOM","read_only":1,"reqd":1},
+  {"fieldname":"status","fieldtype":"Select","label":"Status","options":"Planned\nScheduled\nIn Process\nConsumed\nCancelled","default":"Planned","read_only":1,"reqd":1,"in_list_view":1},
+  {"fieldname":"production_job","fieldtype":"Link","label":"Production Job","options":"SmartEdge Production Job","read_only":1},
+  {"fieldname":"idempotency_key","fieldtype":"Data","label":"Idempotency Key","read_only":1,"reqd":1,"unique":1},
+  {"fieldname":"remarks","fieldtype":"Small Text","label":"Remarks","read_only":1}
+ ],
+ "permissions": [
+  {"role":"Manufacturing User","read":1,"report":1},
+  {"role":"Manufacturing Manager","create":1,"read":1,"report":1,"export":1},
+  {"role":"System Manager","create":1,"read":1,"report":1,"export":1}
+ ],
+ "track_changes": 1,
+ "sort_field": "creation",
+ "sort_order": "DESC"
+}

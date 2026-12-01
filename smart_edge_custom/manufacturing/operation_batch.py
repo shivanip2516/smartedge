@@ -175,6 +175,15 @@ def validate_batch(doc, method=None):
 def reject_operation_batches_in_stock(doc, method=None):
 	if not schema_ready():
 		return
+	# Physical-operation posting creates its own zero-stock trace Batch inside a
+	# Manufacture/Repack Stock Entry.  That internal bundle is part of the
+	# atomic application transaction; it is not an external stock selection.
+	# Keep the guard active for every other bundle and stock document.
+	stock_remarks = doc.get("remarks")
+	if not stock_remarks and doc.get("voucher_no"):
+		stock_remarks = frappe.db.get_value("Stock Entry", doc.voucher_no, "remarks")
+	if _is_internal_physical_reference(stock_remarks):
+		return
 	rows = [doc, *doc.get_all_children()]
 	names = {row.get("batch_no") for row in rows if row.get("batch_no")}
 	bundles = {row.get("serial_and_batch_bundle") for row in rows if row.get("serial_and_batch_bundle")}
@@ -182,8 +191,21 @@ def reject_operation_batches_in_stock(doc, method=None):
 		names.update(frappe.get_all("Serial and Batch Entry", filters={"parent": ["in", list(bundles)]}, pluck="batch_no"))
 	if not names:
 		return
-	# ERPNext validates Item, warehouse, bundle and available stock.  The
-	# informational purpose field is deliberately not part of stock validation.
+	trace_batches = set(frappe.get_all(
+		"Batch", filters={LOT_LINK: ["is", "set"], "batch_qty": 0}, pluck="name", limit_page_length=0
+	))
+	if names & trace_batches:
+		frappe.throw(_("Operation trace Batches cannot be used in stock transactions."))
+
+
+def _is_internal_physical_reference(reference):
+	if not reference:
+		return False
+	for prefix in ("SmartEdge physical operation ", "SmartEdge physical rework roll "):
+		if reference.startswith(prefix):
+			job_name = reference[len(prefix):].strip()
+			return bool(job_name and frappe.db.exists("SmartEdge Production Job", job_name))
+	return False
 
 
 def _filter_traceability_selector(rows):
@@ -192,7 +214,14 @@ def _filter_traceability_selector(rows):
 	They are active for reporting, but are never physical inventory. Validation
 	guards remain in place for manually supplied values and non-UI callers.
 	"""
-	return rows
+	if not rows or not schema_ready():
+		return rows
+	# A physical FG Batch may share the operation-lot link after final posting;
+	# only zero-quantity trace Batches are ineligible for stock selectors.
+	trace_batches = set(frappe.get_all(
+		"Batch", filters={LOT_LINK: ["is", "set"], "batch_qty": 0}, pluck="name", limit_page_length=0
+	))
+	return [row for row in rows if not row or row[0] not in trace_batches]
 
 
 @frappe.whitelist()

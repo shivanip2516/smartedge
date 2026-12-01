@@ -1,6 +1,7 @@
 """Three-operation BOM/lot checks use rollback-only records and never post inventory."""
 
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import frappe
@@ -11,6 +12,7 @@ from smart_edge_custom import test_generator_item_links as generator_tests
 from smart_edge_custom.manufacturing.final_bom_generator import (
 	create_planning_entries, get_route_operations, preview_generator,
 )
+from smart_edge_custom.setup import infer_stock_movement_type
 from smart_edge_custom.manufacturing.planning import assign_planning_execution_keys
 from smart_edge_custom.manufacturing.production_lot import (
 	get_production_lot_genealogy, get_operation_lot_mode, record_completed_job,
@@ -36,7 +38,19 @@ class TestFinishedOperationBatches(unittest.TestCase):
 		self.workstation = frappe.db.get_value("Workstation", {"disabled": 0}, "name")
 		self.employee = frappe.db.get_value("Employee", {"company": self.company, "status": "Active"}, "name")
 		if not self.employee:
-			self.skipTest("An active Employee is required for operation completion fixtures")
+			# The disposable site may not have an employee for the deterministic
+			# default company selected by the BOM fixture. Create the smallest valid
+			# supported Employee fixture instead of skipping the operation tests or
+			# borrowing an employee from another company.
+			self.employee = frappe.get_doc({
+				"doctype": "Employee",
+				"first_name": "SmartEdge Phase 44 Operator",
+				"gender": "Other",
+				"date_of_birth": "1990-01-01",
+				"date_of_joining": "2020-01-01",
+				"status": "Active",
+				"company": self.company,
+			}).insert().name
 		item = frappe.get_doc("Item", self.items["Finished Goods"])
 		item.has_batch_no = item.create_new_batch = 1
 		item.save()
@@ -44,10 +58,24 @@ class TestFinishedOperationBatches(unittest.TestCase):
 		# Keep batch lifecycle fixtures independent of the site's configured routes.
 		route = frappe.get_doc("SmartEdge Process Route", "Solid EB - Single Mould")
 		route.set("operations", [{"operation": row.operation, "sequence": row.sequence_id,
-			"workstation": row.workstation, "mandatory": 1}
+			"workstation": row.workstation, "mandatory": 1,
+			# BOM operation rows do not carry the saved route's physical-stock
+			# policy. Keep this fixture on the same supported route semantics as
+			# production snapshots instead of silently converting Physical WIP to
+			# a non-physical route.
+			"stock_movement_type": infer_stock_movement_type(row.operation, row.sequence_id)}
 			for row in frappe.get_doc("BOM", self.finished_bom).operations])
 		self.stack.enter_context(patch("smart_edge_custom.manufacturing.final_bom_generator.resolve_process_route", return_value=(route, None)))
 		self.doc = self.generator()
+		self.doc.finished_bom = self.finished_bom
+		# These tests assert operation-lot persistence and genealogy only. Keep
+		# their generator on the explicit legacy non-stock posting mode while
+		# retaining valid Physical WIP movement types in the saved route snapshot.
+		# The generator factory inserts Physical WIP by default; change the
+		# synthetic record before the subsequent save so normal immutability
+		# validation is not bypassed.
+		frappe.db.set_value("Final EB BOM Generator", self.doc.name, "stock_posting_mode", "Legacy Non-Stock", update_modified=False)
+		self.doc.reload()
 		self.doc.finished_bom = self.finished_bom
 		self.doc.save()
 		self.entries = create_planning_entries(self.doc)
@@ -419,11 +447,12 @@ class TestOperationBatchStockLinks(unittest.TestCase):
 	def test_final_batch_link_uses_only_actual_output_evidence(self, get_all, get_doc, movement):
 		from smart_edge_custom.manufacturing.production_lot import link_final_stock_batches
 
-		get_all.return_value = [frappe._dict(batch_no="FG-ACTUAL", quantity=470, uom="Meter")]
+		get_all.side_effect = [[frappe._dict(batch_no="FG-ACTUAL", quantity=470, uom="Meter")], [], []]
 		job = frappe._dict(name="JOB-PACK", plan_entry="PLAN-PACK")
 		get_doc.side_effect = lambda doctype, name: job if doctype == "SmartEdge Production Job" else frappe._dict(name=name)
-		link_final_stock_batches([frappe._dict(name="PCK-LOT", production_job=job.name, operation="Packing")], "STE-ACTUAL", frappe._dict(finished_item="FG-ITEM"))
-		filters = get_all.call_args.kwargs["filters"]
+		with patch.object(frappe, "get_meta", return_value=SimpleNamespace(has_field=lambda fieldname: True)):
+			link_final_stock_batches([frappe._dict(name="PCK-LOT", production_job=job.name, operation="Packing")], "STE-ACTUAL", frappe._dict(finished_item="FG-ITEM"))
+		filters = get_all.call_args_list[0].kwargs["filters"]
 		self.assertEqual(filters["stock_entry"], "STE-ACTUAL")
 		self.assertEqual(filters["direction"], "Output")
 		self.assertEqual(filters["source_status"], "Active")
@@ -452,7 +481,8 @@ class TestOperationBatchStockLinks(unittest.TestCase):
 
 		for direction, stock_field, lot_field, lot in (("Backward", "destination_stock_batch", "source_production_lot", "PCK-LOT"), ("Forward", "source_stock_batch", "destination_production_lot", "EXT-LOT")):
 			with self.subTest(direction=direction), ExitStack() as stack:
-				batch = MagicMock(item="ITEM")
+				batch = frappe._dict(item="ITEM", custom_operation_lot=None)
+				batch.check_permission = MagicMock()
 				stack.enter_context(patch("smart_edge_custom.manufacturing.batch_genealogy.frappe.get_doc", return_value=batch))
 				stack.enter_context(patch("smart_edge_custom.manufacturing.batch_genealogy.build_genealogy_graph", return_value=({}, {("BATCH", "ITEM")}, False)))
 				stack.enter_context(patch("smart_edge_custom.manufacturing.batch_genealogy.get_batch_details", return_value={}))
@@ -461,6 +491,7 @@ class TestOperationBatchStockLinks(unittest.TestCase):
 				stack.enter_context(patch("smart_edge_custom.manufacturing.batch_genealogy.safe_link", return_value=True))
 				get_all = stack.enter_context(patch("smart_edge_custom.manufacturing.batch_genealogy.frappe.get_all", return_value=[frappe._dict({stock_field: "BATCH", lot_field: lot})]))
 				build = stack.enter_context(patch("smart_edge_custom.manufacturing.production_lot.build_lot_genealogy_node", return_value={"production_lot": lot}))
+				stack.enter_context(patch("smart_edge_custom.manufacturing.batch_genealogy.project_operation_batches", return_value={}))
 				result = get_genealogy("BATCH", direction)
 				self.assertEqual(result["production_lot_roots"][0]["production_lot"], lot)
 				self.assertIn(stock_field, get_all.call_args.kwargs["filters"])
@@ -483,7 +514,8 @@ class TestOperationBatchStockLinks(unittest.TestCase):
 		job.name = "JOB-DONE"
 		job.status = "Completed"
 		job.complete_job.return_value = {"status": "Completed", "production_lot": "PCK-EXISTING"}
-		result = complete_production_job("PLAN-DONE", actual_qty_meter=999)
+		with patch("smart_edge_custom.manufacturing.operator_access.get_entry_company", return_value="ACME"):
+			result = complete_production_job("PLAN-DONE", actual_qty_meter=999)
 		self.assertEqual(result["production_lot"], "PCK-EXISTING")
 		job.set.assert_not_called()
 
@@ -510,7 +542,9 @@ class TestOperationBatchStockLinks(unittest.TestCase):
 			final_eb_bom_generator="GEN", status="Pending", production_quantity=500)
 		generator = frappe._dict(name="GEN", finished_item="FG", finished_item_name="Finished Item", production_quantity=999)
 		with ExitStack() as stack:
-			stack.enter_context(patch("smart_edge_custom.manufacturing.planning.frappe.get_all", return_value=[row]))
+			def get_all(doctype, **kwargs):
+				return [row] if doctype == "SmartEdge Production Plan Entry" else []
+			stack.enter_context(patch("smart_edge_custom.manufacturing.planning.frappe.get_all", side_effect=get_all))
 			meta = stack.enter_context(patch("smart_edge_custom.manufacturing.planning.frappe.get_meta"))
 			meta.return_value.has_field.return_value = False
 			stack.enter_context(patch("smart_edge_custom.manufacturing.planning.get_generator_map", return_value={"GEN": generator}))

@@ -1230,3 +1230,60 @@
 		grid-template-columns: 300px repeat(7, minmax(290px, 320px));
 	}
 }
+.se-wide-dialog .modal-dialog {
+	width: min(1180px, calc(100vw - 32px));
+	max-width: calc(100vw - 32px);
+	margin: 24px auto;
+}
+
+.se-wide-dialog .modal-content {
+	max-width: 100%;
+	overflow: hidden;
+}
+
+.se-wide-dialog .modal-body {
+	max-height: calc(100vh - 190px);
+	overflow-y: auto;
+	overflow-x: hidden;
+}
+
+.se-wide-dialog .se-receiving-candidate-table,
+.se-wide-dialog .se-packing-roll-selection {
+	width: 100%;
+	max-width: 100%;
+	overflow-x: auto;
+}
+
+.se-wide-dialog .se-receiving-candidate-table table,
+.se-wide-dialog .se-packing-roll-selection table {
+	width: 100%;
+	min-width: 760px;
+	table-layout: auto;
+}
+
+.se-wide-dialog .se-receiving-candidate-table th,
+.se-wide-dialog .se-receiving-candidate-table td,
+.se-wide-dialog .se-packing-roll-selection th,
+.se-wide-dialog .se-packing-roll-selection td {
+	vertical-align: middle;
+	white-space: nowrap;
+}
+
+.se-wide-dialog .se-receiving-candidate-table th,
+.se-wide-dialog .se-packing-roll-selection th {
+	font-size: 11px;
+	font-weight: 700;
+}
+
+.se-wide-dialog .se-receiving-candidate-table .form-control {
+	min-width: 180px;
+}
+
+.se-wide-dialog .se-receiving-completed {
+	background: #f8fafc;
+	color: #64748b;
+}
+
+.se-wide-dialog .se-receiving-complete-note {
+	padding: 6px 0;
+}

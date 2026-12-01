@@ -5,7 +5,7 @@
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
-  "identity_section", "naming_prefix", "finished_item", "finished_item_name", "status",
+  "identity_section", "naming_prefix", "finished_item", "business_barcode", "physical_output_id", "operation_output_identity", "finished_item_name", "status",
   "production_section", "final_eb_bom_generator", "plan_entry", "production_job", "operation", "operation_sequence", "planning_category",
   "execution_section", "workstation", "employee", "planned_date", "actual_start", "actual_end",
   "quantity_section", "planned_quantity", "actual_output_quantity", "input_quantity", "produced_quantity", "quantity_uom", "produced_quantity_kg", "good_quantity", "rejected_quantity", "rework_quantity", "usable_scrap", "unusable_scrap",
@@ -15,6 +15,9 @@
   {"fieldname":"identity_section","fieldtype":"Section Break","label":"Production Lot Identity"},
   {"fieldname":"naming_prefix","fieldtype":"Data","label":"Naming Prefix","read_only":1,"reqd":1},
   {"fieldname":"finished_item","fieldtype":"Link","label":"Finished Item","options":"Item","read_only":1,"reqd":1,"in_list_view":1,"in_standard_filter":1},
+  {"fieldname":"business_barcode","fieldtype":"Data","label":"Business Barcode","read_only":1,"in_list_view":1,"in_standard_filter":1},
+  {"fieldname":"physical_output_id","fieldtype":"Data","label":"Physical Output ID","read_only":1,"in_list_view":1},
+  {"fieldname":"operation_output_identity","fieldtype":"Data","label":"Operation Output Identity","read_only":1},
   {"fieldname":"finished_item_name","fieldtype":"Data","label":"Finished Item Name","read_only":1,"in_list_view":1},
   {"default":"Active","fieldname":"status","fieldtype":"Select","label":"Status","options":"Active\nTransferred to Finished Goods\nCancelled","read_only":1,"in_list_view":1,"in_standard_filter":1},
   {"fieldname":"production_section","fieldtype":"Section Break","label":"Production Context"},

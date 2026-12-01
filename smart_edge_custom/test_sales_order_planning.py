@@ -7,7 +7,6 @@ from smart_edge_custom.manufacturing.final_bom_generator import (
 	InsufficientMaterialQuantityError,
 	create_planning_entries,
 	send_generator_to_planning,
-	sync_planning_priority,
 	validate_material_availability_for_release,
 	validate_ready_for_planning,
 )
@@ -18,6 +17,7 @@ from smart_edge_custom.manufacturing.sales_order_planning import (
 )
 from smart_edge_custom.smart_edge_custom.doctype.final_eb_bom_generator.final_eb_bom_generator import (
 	FinalEBBOMGenerator,
+	sync_planning_priority,
 )
 
 
@@ -317,6 +317,14 @@ class TestSalesOrderManufacturingPlanning(TestCase):
 		create_entries.return_value = ["SE-PLAN-1", "SE-PLAN-2"]
 		doc = MagicMock(name="FEBG-1")
 		doc.name = "FEBG-1"
+		# send_generator_to_planning now validates the authoritative production
+		# quantity before releasing.  Populate the synthetic document contract
+		# instead of allowing MagicMock.get() to masquerade as SO references.
+		doc.get.side_effect = lambda field: {
+			"sales_order_references": [], "sales_order": None,
+			"required_production_quantity": 100, "production_quantity": 100,
+			"stock_uom": "Meter", "finished_item": "TEST-FG",
+		}.get(field)
 
 		result = send_generator_to_planning(doc)
 
@@ -343,6 +351,11 @@ class TestSalesOrderManufacturingPlanning(TestCase):
 		doc = MagicMock(name="FEBG-1")
 		doc.name = "FEBG-1"
 		doc.status = "Completed"
+		doc.get.side_effect = lambda field: {
+			"sales_order_references": [], "sales_order": None,
+			"required_production_quantity": 100, "production_quantity": 100,
+			"stock_uom": "Meter", "finished_item": "TEST-FG",
+		}.get(field)
 
 		result = send_generator_to_planning(doc)
 

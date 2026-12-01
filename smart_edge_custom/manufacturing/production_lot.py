@@ -356,7 +356,10 @@ def get_unprocessed_qc_input_quantity(job, input_lot, total_quantity):
 
 
 def _create_completed_operation_lot(job, entry, production, input_lot):
+	from smart_edge_custom.manufacturing.quantity import is_meter_uom, round_meter_quantity
 	produced_qty = flt(job.good_qty) or flt(job.actual_qty_meter)
+	if is_meter_uom(production.stock_uom):
+		produced_qty = round_meter_quantity(produced_qty)
 	if produced_qty <= 0:
 		frappe.throw(_("Actual good output is required before creating a Production Lot."))
 	lot = frappe.new_doc(LOT_DOCTYPE)
@@ -375,23 +378,34 @@ def _create_completed_operation_lot(job, entry, production, input_lot):
 	lot.planned_date = entry.planned_date
 	lot.actual_start = job.actual_start
 	lot.actual_end = job.actual_end
-	lot.planned_quantity = flt(entry.production_quantity)
-	lot.actual_output_quantity = flt(job.actual_qty_meter)
+	lot.planned_quantity = round_meter_quantity(entry.production_quantity) if is_meter_uom(production.stock_uom) else flt(entry.production_quantity)
+	lot.actual_output_quantity = round_meter_quantity(job.actual_qty_meter) if is_meter_uom(production.stock_uom) else flt(job.actual_qty_meter)
 	lot.quality_inspection = job.get("quality_inspection") or frappe.db.get_value(
 		"Quality Inspection", {"reference_name": job.name, "docstatus": ["!=", 2]}, "name", order_by="creation desc"
 	)
-	lot.input_quantity = flt(entry.released_qty_meter) if input_lot else 0
+	lot.input_quantity = round_meter_quantity(entry.released_qty_meter) if input_lot and is_meter_uom(production.stock_uom) else (flt(entry.released_qty_meter) if input_lot else 0)
 	lot.produced_quantity = produced_qty
 	lot.quantity_uom = production.stock_uom
 	lot.produced_quantity_kg = flt(job.actual_qty_kg)
-	lot.good_quantity = flt(job.good_qty) or produced_qty
-	lot.rejected_quantity = flt(job.rejected_qty)
-	lot.rework_quantity = flt(job.rework_qty)
+	lot.good_quantity = round_meter_quantity(job.good_qty) if is_meter_uom(production.stock_uom) else (flt(job.good_qty) or produced_qty)
+	lot.rejected_quantity = round_meter_quantity(job.rejected_qty) if is_meter_uom(production.stock_uom) else flt(job.rejected_qty)
+	lot.rework_quantity = round_meter_quantity(job.rework_qty) if is_meter_uom(production.stock_uom) else flt(job.rework_qty)
 	lot.usable_scrap = flt(job.usable_scrap)
 	lot.unusable_scrap = flt(job.unusable_scrap)
 	lot.input_production_lot = input_lot
 	lot.work_order = entry.work_order
+	from smart_edge_custom.manufacturing.barcode import assign_output_identity
+	assign_output_identity(
+		lot,
+		item_code=production.finished_item,
+		quantity=produced_qty,
+		uom=production.stock_uom,
+		operation_output_identity=f"{job.name}:{entry.get('operation_row') or entry.name}:OUTPUT",
+		precision=6,
+	)
 	lot.insert(ignore_permissions=True)
+	lot.physical_output_id = lot.name
+	lot.save(ignore_permissions=True)
 	return lot
 
 
@@ -988,6 +1002,11 @@ def link_final_stock_batches(lots, stock_entry, production):
 	for lot in lots:
 		job = frappe.get_doc("SmartEdge Production Job", lot.production_job)
 		entry = frappe.get_doc("SmartEdge Production Plan Entry", job.plan_entry)
+		previous_lot = (lot.input_production_lot or frappe.db.get_value(
+			"SmartEdge Production Lot", {"production_job": entry.get("released_from_production_job")}, "name"
+		) if entry.get("released_from_production_job") else lot.input_production_lot)
+		from smart_edge_custom.manufacturing.operation_batch import batch_for_lot
+		previous_batch = batch_for_lot(previous_lot)
 		for output in outputs:
 			record_movement(
 				"Lot Genealogy Link", ("stock-batch-output", stock_entry, lot.name, output.batch_no),
@@ -996,6 +1015,27 @@ def link_final_stock_batches(lots, stock_entry, production):
 				reference_doctype="Stock Entry", reference_name=stock_entry,
 				remarks=_("Event-level link to the actual Finished Goods batch received by this Stock Entry. Quantity is the stock-event output total, not an inferred per-lot split."),
 			)
+			# The final output Batch is created by ERPNext during Stock Entry
+			# submission. Complete its operation trace only after that real Batch
+			# exists; never replace a conflicting established link.
+			if previous_batch and frappe.get_meta("Batch").has_field("custom_previous_operation_batch"):
+				existing_previous = frappe.db.get_value("Batch", output.batch_no, "custom_previous_operation_batch")
+				if existing_previous not in (None, "", previous_batch):
+					frappe.throw(_("Finished Goods Batch {0} has a different previous operation Batch.").format(output.batch_no))
+				if existing_previous != previous_batch:
+					frappe.db.set_value("Batch", output.batch_no, "custom_previous_operation_batch", previous_batch, update_modified=False)
+			if frappe.get_meta("Batch").has_field("custom_related_fg_batch"):
+				lot_names = frappe.get_all(
+					"SmartEdge Production Lot",
+					filters={"final_eb_bom_generator": job.final_eb_bom_generator},
+					pluck="name",
+				)
+				for trace_batch in frappe.get_all("Batch", filters={"custom_operation_lot": ["in", lot_names]}, pluck="name"):
+					existing_fg = frappe.db.get_value("Batch", trace_batch, "custom_related_fg_batch")
+					if existing_fg not in (None, "", output.batch_no):
+						frappe.throw(_("Operation Batch {0} has a different Finished Goods Batch link.").format(trace_batch))
+					if existing_fg != output.batch_no:
+						frappe.db.set_value("Batch", trace_batch, "custom_related_fg_batch", output.batch_no, update_modified=False)
 
 def get_final_stock_lot_names(production_name, stock_entry):
 	"""Return output lots of the exact jobs linked to the authoritative final Stock Entry."""

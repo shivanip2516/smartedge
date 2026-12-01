@@ -706,9 +706,9 @@ class TestOperationCapacityPayload(TestCase):
 		self.assertEqual(capacity.get_rate_payload(slitting_row, "Slitter-1", rates)["required_hours"], 10)
 
 	@patch.object(capacity, "get_capacity_availability")
-	@patch.object(capacity, "get_capacity_rate")
-	def test_extruder_uses_planned_kg(self, get_rate, get_availability):
-		get_rate.return_value = rate("EXTRUDER-RATE", 35)
+	@patch.object(capacity, "get_capacity_rate_rows")
+	def test_extruder_uses_planned_kg(self, get_rate_rows, get_availability):
+		get_rate_rows.return_value = [rate("EXTRUDER-RATE", 35, workstation="Extruder-1", capacity_uom="Kg/Hour")]
 		get_availability.return_value = {
 			"configured": 1,
 			"net_hours": 8,
@@ -732,9 +732,9 @@ class TestOperationCapacityPayload(TestCase):
 		self.assertEqual(payload["required_hours"], 10)
 
 	@patch.object(capacity, "get_capacity_availability")
-	@patch.object(capacity, "get_capacity_rate")
-	def test_extruder_falls_back_to_generator_total_weight(self, get_rate, get_availability):
-		get_rate.return_value = rate("EXTRUDER-RATE", 35)
+	@patch.object(capacity, "get_capacity_rate_rows")
+	def test_extruder_falls_back_to_generator_total_weight(self, get_rate_rows, get_availability):
+		get_rate_rows.return_value = [rate("EXTRUDER-RATE", 35, workstation="Single Mould Extrusion", capacity_uom="Kg/Hour")]
 		get_availability.return_value = {"configured": 1, "shift_configured": 1, "net_hours": 8}
 		payload = capacity.get_operation_capacity_payload(
 			frappe._dict(
@@ -750,9 +750,9 @@ class TestOperationCapacityPayload(TestCase):
 		self.assertAlmostEqual(payload["required_hours"], 173.3 / 35, places=6)
 
 	@patch.object(capacity, "get_capacity_availability")
-	@patch.object(capacity, "get_capacity_rate")
-	def test_printing_uses_planned_meter(self, get_rate, get_availability):
-		get_rate.return_value = rate("PRINT-RATE", 100)
+	@patch.object(capacity, "get_capacity_rate_rows")
+	def test_printing_uses_planned_meter(self, get_rate_rows, get_availability):
+		get_rate_rows.return_value = [rate("PRINT-RATE", 100, workstation="Offline Printing Machine", capacity_uom="Meter/Hour")]
 		get_availability.return_value = {"configured": 0, "shift_configured": 0}
 		payload = capacity.get_operation_capacity_payload(
 			frappe._dict(

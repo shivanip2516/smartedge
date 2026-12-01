@@ -6,6 +6,10 @@ from decimal import Decimal, InvalidOperation, ROUND_FLOOR, ROUND_HALF_UP
 WHOLE_METER = Decimal("1")
 
 
+def is_meter_uom(uom):
+	return str(uom or "").strip().lower() in {"m", "meter", "meters", "metre", "metres"}
+
+
 def _decimal(value):
 	if value in (None, ""):
 		return Decimal("0")

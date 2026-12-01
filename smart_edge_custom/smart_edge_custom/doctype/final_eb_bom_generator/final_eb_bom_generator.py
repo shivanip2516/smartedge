@@ -32,18 +32,29 @@ class FinalEBBOMGenerator(Document):
 
 	def validate(self):
 		validate_stock_posting_mode(self)
+		self.validate_barcode_receiving_mode()
 		self.priority = self.priority or "Normal"
 		self.validate_initial_material_configuration()
 		validate_prepared_item(self.compound_item, "Compounds", _("Compound Item"))
 		validate_prepared_item(self.base_colour_item, "Base Colour", _("Base Colour Item"))
 		apply_item_configuration_defaults(self)
 		apply_process_defaults(self)
+		from smart_edge_custom.manufacturing.quantity import is_meter_uom, round_meter_quantity
+		if is_meter_uom(self.get("stock_uom")) and self.get("production_quantity") is not None:
+			self.production_quantity = round_meter_quantity(self.production_quantity)
 		if self.finished_item and not self.source_warehouse:
 			self.source_warehouse = get_default_source_warehouse(self.finished_item, self.company)
 
 		if self.finished_item:
 			preview = calculate_bom_preview(self.as_dict())
 			apply_preview_to_doc(self, preview)
+
+	def validate_barcode_receiving_mode(self):
+		"""Lock the opt-in mode after the generator is released for planning."""
+		if self.is_new() or not self.has_value_changed("barcode_receiving_mode"):
+			return
+		if get_generator_lifecycle_status(self) not in (None, "", "Draft"):
+			frappe.throw(_("Barcode Receiving Mode is locked after production planning release."))
 
 	def validate_initial_material_configuration(self):
 		"""Keep manual creation strict while allowing Sales Order plans to start unconfigured."""

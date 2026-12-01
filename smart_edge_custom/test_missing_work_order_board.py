@@ -71,8 +71,10 @@ class TestMissingWorkOrderBoard(unittest.TestCase):
 			with self.subTest(validator=validator.__name__):
 				with self.assertRaisesRegex(frappe.ValidationError, self.missing.name):
 					validator(self.missing)
+		operation = frappe.db.get_value("Operation", {}, "name")
+		self.assertTrue(operation)
 		job = frappe.get_doc({"doctype": "SmartEdge Production Job", "plan_entry": self.missing.name,
-			"final_eb_bom_generator": self.doc.name, "operation": "Mixing", "status": "In Progress",
+			"final_eb_bom_generator": self.doc.name, "operation": operation, "status": "In Progress",
 			"workstation": self.workstation, "operator_employee": self.employee,
 			"actual_start": frappe.utils.now_datetime(), "planned_qty_meter": 1,
 		}).insert()

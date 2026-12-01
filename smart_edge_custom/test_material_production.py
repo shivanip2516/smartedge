@@ -123,7 +123,7 @@ class TestRequiredMaterialProduction(IntegrationTestCase):
 
 	@patch(
 		"smart_edge_custom.manufacturing.final_bom_generator.get_finished_item_configuration",
-		return_value={"custom_base_colour": "American Walnut"},
+		return_value={"custom_color": "American Walnut"},
 	)
 	def test_finished_product_colour_does_not_select_prepared_base_colour(self, _configuration):
 		doc = frappe._dict(

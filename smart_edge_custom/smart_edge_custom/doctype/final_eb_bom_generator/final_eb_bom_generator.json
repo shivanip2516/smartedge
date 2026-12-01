@@ -25,6 +25,7 @@
   "fp_col_2",
   "status",
   "stock_posting_mode",
+  "barcode_receiving_mode",
   "production_status",
   "final_manufacturing_stock_entry",
   "final_stock_posted_qty",
@@ -145,6 +146,14 @@
    "label": "Stock Posting Mode",
    "options": "Legacy Non-Stock\nPhysical WIP",
    "reqd": 1
+  },
+  {
+   "default": "Disabled",
+   "fieldname": "barcode_receiving_mode",
+   "fieldtype": "Select",
+   "label": "Barcode Receiving Mode",
+   "options": "Disabled\nEnabled",
+   "description": "Enable for barcode-controlled downstream receiving at QC, Packing, and other applicable operations. This choice is locked after production planning release."
   },
   {
    "fieldname": "final_manufacturing_stock_entry",

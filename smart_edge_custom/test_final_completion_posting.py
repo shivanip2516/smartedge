@@ -35,7 +35,8 @@ class TestFinalCompletionPosting(unittest.TestCase):
 		item = frappe.get_doc("Item", self.doc.finished_item)
 		item.has_batch_no = item.create_new_batch = 1
 		item.batch_number_series = "TEST-FG-.#####"
-		item.append("uoms", {"uom": "Meter", "conversion_factor": 1})
+		if not any(row.uom == "Meter" for row in item.uoms):
+			item.append("uoms", {"uom": "Meter", "conversion_factor": 1})
 		item.save()
 		self.input_batches = []
 		for group, count in (("Compounds", 2), ("Base Colour", 3)):

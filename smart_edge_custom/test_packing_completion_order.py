@@ -19,7 +19,10 @@ class TestPackingCompletionOrder(unittest.TestCase):
 		job.db_set = Mock()
 		entry = frappe._dict(operation="Packing", planning_category="Packing")
 		generator = frappe._dict(name="FEBG-TEST", finished_item="FG", company="Company")
-		meta = SimpleNamespace(has_field=lambda fieldname: fieldname == "stock_posted_qty")
+		meta = SimpleNamespace(
+			has_field=lambda fieldname: fieldname == "stock_posted_qty",
+			get_table_fields=lambda **kwargs: [],
+		)
 		job.meta = meta
 		db = Mock()
 		with patch.object(planning.frappe, "get_doc", side_effect=lambda doctype, name: {
@@ -28,6 +31,7 @@ class TestPackingCompletionOrder(unittest.TestCase):
 				"Final EB BOM Generator": generator,
 			}[doctype]), \
 			patch.object(planning.frappe, "db", db), \
+			patch.object(planning.frappe, "get_all", return_value=[frappe._dict(name="ROLL-1", current_meter_quantity=14)]), \
 			patch.object(planning.frappe, "get_meta", return_value=meta), \
 			patch.object(planning, "lock_final_eb_bom_generator"), \
 			patch.object(planning, "get_finished_stock_row", return_value=frappe._dict(t_warehouse="Finished Goods")), \

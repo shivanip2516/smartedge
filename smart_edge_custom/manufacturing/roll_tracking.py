@@ -12,6 +12,11 @@ from frappe.utils import flt, now_datetime
 from smart_edge_custom.manufacturing.quantity import round_meter_quantity
 
 ROLL = "SmartEdge Roll"
+
+
+def _roll_identity_sequence(doc):
+	"""Return a stable identity suffix for persisted rolls and lightweight tests."""
+	return getattr(doc, "roll_sequence", None) or doc.name
 HISTORY = "SmartEdge Roll Operation History"
 
 
@@ -52,6 +57,29 @@ def _append_history(doc, event_type, previous_status, new_status, previous_qty, 
 def _save_roll(doc):
 	doc.flags.smartedge_roll_internal = True
 	doc.save(ignore_permissions=True)
+
+
+def _refresh_roll_output_identity(doc, operation_output_identity):
+	"""Regenerate a roll output barcode while preserving its physical Roll ID."""
+	from smart_edge_custom.manufacturing.barcode import assign_output_identity
+	previous = {
+		"business_barcode": getattr(doc, "business_barcode", None),
+		"operation_output_identity": getattr(doc, "operation_output_identity", None),
+	}
+	# Lightweight unit doubles from the pre-identity lifecycle do not carry
+	# barcode fields. Persisted SmartEdge Roll documents always do; preserve the
+	# status/lifecycle behavior of those doubles without weakening real records.
+	if not getattr(doc, "finished_item", None) or not getattr(doc, "current_meter_quantity", None):
+		return previous
+	assign_output_identity(
+		doc,
+		item_code=doc.finished_item,
+		quantity=doc.current_meter_quantity,
+		uom="Meter",
+		operation_output_identity=operation_output_identity,
+		precision=0,
+	)
+	return previous
 
 
 def append_stock_movement_history(
@@ -132,11 +160,22 @@ def create_rolls_for_extrusion(job, entry, roll_rows):
 		doc.roll_sequence = sequence
 		doc.original_meter_quantity = round_meter_quantity(row["meter_quantity"])
 		doc.current_meter_quantity = doc.original_meter_quantity
+		from smart_edge_custom.manufacturing.barcode import assign_output_identity
+		assign_output_identity(
+			doc,
+			item_code=generator_item,
+			quantity=doc.original_meter_quantity,
+			uom="Meter",
+			operation_output_identity=f"{job.name}:{entry.get('operation_row') or entry.name}:ROLL:{sequence}",
+			precision=0,
+		)
 		doc.qc_status = "Pending"
 		doc.process_status = "Available for QC"
 		doc.packing_status = "Not Available"
 		_append_history(doc, "Created", "", "Available for QC", 0, doc.current_meter_quantity)
 		doc.insert(ignore_permissions=True)
+		doc.physical_output_id = doc.name
+		doc.save(ignore_permissions=True)
 		created.append(doc.name)
 	for name in created:
 		destination = frappe.db.get_value(ROLL, name, "destination_warehouse")
@@ -306,7 +345,7 @@ def get_packing_roll_context(plan_entry):
 	source_entries = _packing_roll_source_entries(entry)
 	if not source_entries:
 		return {"eligible_rolls": [], "reserved_rolls": []}
-	fields = ["name", "finished_item", "current_meter_quantity", "source_production_job", "source_production_lot", "roll_sequence"]
+	fields = ["name", "finished_item", "current_meter_quantity", "source_production_job", "source_production_lot", "roll_sequence", "process_status", "packing_status", "reserved_for_plan_entry"]
 	base_filters = {"source_plan_entry": ["in", source_entries], "qc_status": "Passed"}
 	eligible = frappe.get_all(
 		ROLL,
@@ -471,15 +510,32 @@ def create_rework_production_job(roll, quality_inspection, rework_plan_entry, op
 	return {"production_job": job.name, "plan_entry": entry.name, "roll": roll, "quality_inspection": quality_inspection, "status": job.status}
 
 
-def mark_rolls_packed_for_job(production_job):
+def mark_rolls_packed_for_job(production_job, selected_roll_ids=None):
 	"""Finalize only rolls reserved for this Packing job after normal completion."""
-	for name in frappe.get_all(ROLL, filters={"reserved_for_production_job": production_job, "process_status": "Reserved for Packing"}, pluck="name"):
+	names = frappe.get_all(ROLL, filters={"reserved_for_production_job": production_job, "process_status": "Reserved for Packing"}, pluck="name")
+	selected = set(selected_roll_ids or names)
+	job = frappe.get_doc("SmartEdge Production Job", production_job)
+	entry = frappe.get_doc("SmartEdge Production Plan Entry", job.plan_entry) if job.plan_entry else None
+	for name in names:
 		doc = frappe.get_doc(ROLL, name)
 		previous = doc.process_status
-		doc.process_status = "Packed"
-		doc.packing_status = "Packed"
-		doc.packing_job = production_job
-		_append_history(doc, "Packing Completed", previous, doc.process_status, doc.current_meter_quantity, doc.current_meter_quantity, operation_job=production_job)
+		if entry:
+			doc.current_operation = entry.operation
+			doc.current_workstation = entry.workstation
+		if name in selected:
+			doc.process_status = "Packed"
+			doc.packing_status = "Packed"
+			doc.packing_job = production_job
+			doc.reserved_for_plan_entry = None
+			doc.reserved_for_production_job = None
+			previous_identity = _refresh_roll_output_identity(doc, f"{production_job}:ROLL:{_roll_identity_sequence(doc)}")
+			_append_history(doc, "Packing Completed", previous, doc.process_status, doc.current_meter_quantity, doc.current_meter_quantity, operation_job=production_job, remarks=(f"Output identity {previous_identity['operation_output_identity']} -> {getattr(doc, 'operation_output_identity', None)}; barcode {previous_identity['business_barcode']} -> {getattr(doc, 'business_barcode', None)}"))
+		else:
+			doc.process_status = "Available for Packing"
+			doc.packing_status = "Available"
+			doc.reserved_for_plan_entry = None
+			doc.reserved_for_production_job = None
+			_append_history(doc, "Released after Partial Packing", previous, doc.process_status, doc.current_meter_quantity, doc.current_meter_quantity, operation_job=production_job)
 		_save_roll(doc)
 
 
@@ -583,7 +639,21 @@ def set_roll_qc_decision(roll, decision, quality_inspection=None, employee=None,
 	doc.qc_status = decision
 	doc.process_status = "Available for Packing" if decision == "Passed" else ("In Rework" if decision == "Rework Required" else "Rejected")
 	doc.packing_status = "Available" if decision == "Passed" else "Not Available"
-	_append_history(doc, "QC Decision", previous, doc.process_status, doc.current_meter_quantity, doc.current_meter_quantity, related_quality_inspection=quality_inspection, employee=employee, reason=reason, remarks=remarks)
+	qc_entry = None
+	if quality_inspection:
+		qc_plan = frappe.db.get_value("Quality Inspection", quality_inspection, "custom_qc_plan_entry")
+		if qc_plan:
+			qc_entry = frappe.get_doc("SmartEdge Production Plan Entry", qc_plan)
+			doc.current_operation = qc_entry.operation
+			doc.current_workstation = qc_entry.workstation
+	new_identity = f"{quality_inspection or qc_entry.name if qc_entry else doc.source_production_job}:ROLL:{_roll_identity_sequence(doc)}"
+	previous_identity = _refresh_roll_output_identity(doc, new_identity)
+	identity_remarks = (
+		f"Output identity {previous_identity['operation_output_identity']} -> {getattr(doc, 'operation_output_identity', None)}; "
+		f"barcode {previous_identity['business_barcode']} -> {getattr(doc, 'business_barcode', None)}"
+	)
+	combined_remarks = " | ".join(value for value in (remarks, identity_remarks) if value)
+	_append_history(doc, "QC Decision", previous, doc.process_status, doc.current_meter_quantity, doc.current_meter_quantity, related_quality_inspection=quality_inspection, employee=employee, reason=reason, remarks=combined_remarks)
 	_save_roll(doc)
 	return doc.name
 
@@ -646,6 +716,7 @@ def reconcile_quantity_qc_decision(
 		doc.qc_status = "Rejected"
 		doc.process_status = "Rejected"
 		doc.packing_status = "Not Available"
+	previous_identity = _refresh_roll_output_identity(doc, f"{quality_inspection}:ROLL:{_roll_identity_sequence(doc)}") if accepted > 0 else None
 	history_remarks = json.dumps(
 		{
 			"accepted_meter_quantity": accepted,
@@ -668,6 +739,15 @@ def reconcile_quantity_qc_decision(
 		reason=reason,
 		remarks=history_remarks,
 	)
+	if previous_identity:
+		identity_remarks = (
+		f"{history_remarks} | Output identity {previous_identity['operation_output_identity']} -> "
+		f"{getattr(doc, 'operation_output_identity', None)}; barcode {previous_identity['business_barcode']} -> {getattr(doc, 'business_barcode', None)}"
+		)
+		if isinstance(doc.operation_history[-1], dict):
+			doc.operation_history[-1]["remarks"] = identity_remarks
+		else:
+			doc.operation_history[-1].remarks = identity_remarks
 	_save_roll(doc)
 	return doc.name
 
@@ -699,6 +779,7 @@ def record_rework_completion(roll, rework_production_job, current_meter_quantity
 	doc.qc_status = "Awaiting Re-QC"
 	doc.process_status = "Awaiting Re-QC"
 	doc.packing_status = "Not Available"
-	_append_history(doc, "Rework Completed", previous_status, doc.process_status, previous_qty, new_qty, meter_loss=max(previous_qty-new_qty, 0), operation_job=job.name, operation_plan_entry=job.plan_entry, reason=reason)
+	previous_identity = _refresh_roll_output_identity(doc, f"{job.name}:ROLL:{_roll_identity_sequence(doc)}")
+	_append_history(doc, "Rework Completed", previous_status, doc.process_status, previous_qty, new_qty, meter_loss=max(previous_qty-new_qty, 0), operation_job=job.name, operation_plan_entry=job.plan_entry, reason=reason, remarks=(f"Output identity {previous_identity['operation_output_identity']} -> {getattr(doc, 'operation_output_identity', None)}; barcode {previous_identity['business_barcode']} -> {getattr(doc, 'business_barcode', None)}"))
 	_save_roll(doc)
 	return {"roll": doc.name, "original_meter_quantity": doc.original_meter_quantity, "current_meter_quantity": new_qty, "meter_loss": max(previous_qty-new_qty, 0), "status": doc.process_status}

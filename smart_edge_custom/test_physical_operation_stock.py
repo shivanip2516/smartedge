@@ -108,7 +108,7 @@ class TestPhysicalOperationStockSafety(unittest.TestCase):
 		with patch.object(planning, "validate_stock_item", return_value=frappe._dict(stock_uom="Kg")), \
 			patch.object(planning, "get_required_conversion_factor", return_value=4.356) as convert:
 			row = physical_operation_stock.stock_row("FG", 39.784206, "WIP", inward=True)
-		self.assertEqual(row["qty"], 39.784206)
+		self.assertEqual(row["qty"], 40)
 		self.assertEqual(row["conversion_factor"], 4.356)
 		self.assertEqual(row["stock_uom"], "Kg")
 		self.assertEqual(row["t_warehouse"], "WIP")
@@ -158,11 +158,11 @@ class TestPhysicalOperationStockSafety(unittest.TestCase):
 			self.assertEqual(physical_operation_stock.find_physical_input_lot("QC-LOT"), "EXT-LOT")
 
 	def test_precision_loss_is_rejected_before_submission(self):
-		row = frappe._dict(qty=39.784206, conversion_factor=1, transfer_qty=39.784, uom="Meter", stock_uom="Meter")
+		row = frappe._dict(qty=40, conversion_factor=1, transfer_qty=39.784, uom="Meter", stock_uom="Meter")
 		with patch.object(frappe, "throw", side_effect=frappe.ValidationError("Stock precision")):
 			with self.assertRaisesRegex(frappe.ValidationError, "Stock precision"):
 				physical_operation_stock.validate_posted_precision(Mock(items=[row]))
-		row.transfer_qty = 39.784206
+		row.transfer_qty = 40
 		physical_operation_stock.validate_posted_precision(Mock(items=[row]))
 
 	def test_submitted_retry_does_not_create_batch_or_stock_entry(self):
@@ -308,7 +308,7 @@ class TestPhysicalOperationStockSafety(unittest.TestCase):
 			job.db_set = Mock()
 			lot = frappe._dict(name="EXT-LOT", finished_item="FG", input_production_lot=None)
 			physical_operation_stock.post_operation(lot, job, frappe._dict(), None, Mock())
-			self.assertEqual(balances["EXT"], 39.784206)
+			self.assertEqual(balances["EXT"], 40)
 			# Physical quantity is evidenced by the posted in-memory ledger balance;
 			# Batch.batch_qty is not a writable source of inventory truth.
 			self.assertGreater(balances["EXT"], 0)
@@ -317,7 +317,7 @@ class TestPhysicalOperationStockSafety(unittest.TestCase):
 			lot.input_production_lot = "EXT-LOT"
 			job.name, job.good_qty, job.actual_qty_meter = "QC-JOB", 30, 30
 			physical_operation_stock.post_operation(lot, job, frappe._dict(), None, Mock())
-			self.assertAlmostEqual(balances["EXT"], 9.784206)
+			self.assertEqual(balances["EXT"], 10)
 			self.assertEqual(balances["QC"], 30)
 			self.assertEqual(entries[1].purpose, "Repack")
 			self.assertEqual(materials.call_count, 1)

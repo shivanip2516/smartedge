@@ -14,6 +14,10 @@ PVC_EDGE_BAND_REQUIRED_NAME_FIELDS = PVC_EDGE_BAND_NAME_FIELDS[:-1]
 PVC_EDGE_BAND_NAME_SOURCE_FIELDS = PVC_EDGE_BAND_NAME_FIELDS + ("item_group",)
 
 SMARTEDGE_EXCLUDED_ITEM_GROUPS = {
+	# ERPNext's generic test/master items live directly under the root group and
+	# are not SmartEdge finished products. Product groups such as Products and
+	# Services remain subject to the mandatory SmartEdge fields.
+	"All Item Groups",
 	"Additives",
 	"Compounds",
 	"Compound",

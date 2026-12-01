@@ -65,7 +65,7 @@ class TestCompletionQuantityConversion(unittest.TestCase):
 		self.assertAlmostEqual(result["usable_scrap_kg"], 0, places=6)
 		self.assertAlmostEqual(result["unusable_scrap_kg"], 0.099, places=6)
 		self.assertAlmostEqual(result["good_qty_kg"], 195.051, places=6)
-		self.assertAlmostEqual(result["good_qty"], 9851.060606, places=6)
+		self.assertEqual(result["good_qty"], 9851)
 
 	def test_six_meter_unusable_scrap_calculates_expected_good_output(self):
 		context = frappe._dict(

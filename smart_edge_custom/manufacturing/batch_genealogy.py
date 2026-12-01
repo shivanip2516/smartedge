@@ -1127,7 +1127,11 @@ def _can_read_link(user, doctype, name):
 def get_batch_details(keys):
 	batch_names = list({key[0] for key in keys})
 	batch_fields = ["name", "item", "manufacturing_date", "expiry_date", "batch_qty"]
-	if frappe.get_meta("Batch", cached=True).has_field("disabled"):
+	batch_meta = frappe.get_meta("Batch", cached=True)
+	for fieldname in ("custom_operation_lot", "custom_operation_completed_at"):
+		if batch_meta.has_field(fieldname):
+			batch_fields.append(fieldname)
+	if batch_meta.has_field("disabled"):
 		batch_fields.append("disabled")
 	rows = frappe.get_list(
 		"Batch",
@@ -1171,13 +1175,17 @@ def get_batch_details(keys):
 def build_genealogy_tree(key, graph, details, path, counter):
 	counter[0] += 1
 	batch = details.get(key) or frappe._dict({"name": key[0], "item": key[1]})
+	trace_status = "Active"
+	if (batch.get("custom_operation_lot") and not flt(batch.get("batch_qty"))
+		and batch.get("custom_operation_completed_at")):
+		trace_status = "Completed — Traceability"
 	node = {
 		"batch_no": key[0],
 		"item_code": key[1],
 		"manufacturing_date": batch.get("manufacturing_date"),
 		"expiry_date": batch.get("expiry_date"),
 		"batch_quantity": batch.get("batch_qty"),
-		"batch_status": "Disabled" if cint(batch.get("disabled")) else "Active",
+		"batch_status": "Disabled" if cint(batch.get("disabled")) else trace_status,
 		"manufacturing_stage": batch.get("manufacturing_stage"),
 		"production_quantity": batch.get("production_quantity"),
 		"production_uom": batch.get("production_uom"),

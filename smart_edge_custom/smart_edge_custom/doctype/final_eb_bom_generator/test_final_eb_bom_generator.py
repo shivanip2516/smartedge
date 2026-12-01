@@ -40,13 +40,27 @@ class TestFinalEBBOMGenerator(FrappeTestCase):
 
 		if not frappe.db.exists("Size Weight", "2x24"):
 			frappe.get_doc({"doctype": "Size Weight", "size_name": "2x24", "thickness": 2, "width": 24, "factor": 1.5}).insert()
+		if not frappe.db.exists("Color", "TEST-GENERATOR-COLOR"):
+			frappe.get_doc({"doctype": "Color", "name": "TEST-GENERATOR-COLOR", "color": "#234567"}).insert()
+		if not frappe.db.exists("Item Category", "TEST-GENERATOR-CATEGORY"):
+			frappe.get_doc({"doctype": "Item Category", "item_category_name": "TEST-GENERATOR-CATEGORY"}).insert(ignore_permissions=True)
 
-		cls._ensure_item("TEST-FINAL-EB", "Finished Goods", "Meter", custom_size="2x24")
+		cls._ensure_item(
+			"TEST-FINAL-EB", "Finished Goods", "Meter", custom_size="2x24",
+			custom_color="TEST-GENERATOR-COLOR", custom_product_category="TEST-GENERATOR-CATEGORY",
+			custom_product_type_design_category="Solid", custom_type_finish="TEST-GENERATOR-HIGH-GLOSS",
+			gst_hsn_code="39169090",
+		)
 		if not frappe.db.exists("Material Type", "Solid"):
 			frappe.get_doc({"doctype": "Material Type", "material_type_name": "Solid"}).insert()
 		if not frappe.db.exists("PVC Type Finish", "TEST-GENERATOR-HIGH-GLOSS"):
 			frappe.get_doc({"doctype": "PVC Type Finish", "type_finish": "TEST-GENERATOR-HIGH-GLOSS", "abbreviation": "HG"}).insert()
-		cls._ensure_item("TEST-FINAL-EB-HG", "Finished Goods", "Meter", custom_size="2x24", custom_type_finish="TEST-GENERATOR-HIGH-GLOSS", custom_product_type_design_category="Solid")
+		cls._ensure_item(
+			"TEST-FINAL-EB-HG", "Finished Goods", "Meter", custom_size="2x24",
+			custom_color="TEST-GENERATOR-COLOR", custom_product_category="TEST-GENERATOR-CATEGORY",
+			custom_type_finish="TEST-GENERATOR-HIGH-GLOSS", custom_product_type_design_category="Solid",
+			gst_hsn_code="39169090",
+		)
 		cls._ensure_item("TEST-COMPOUND", "Compounds", "Kg")
 		cls._ensure_item("TEST-SHADE", "Base Colour", "Kg")
 		cls._ensure_item("TEST-SHADE-GRAM", "Base Colour", "Gram")

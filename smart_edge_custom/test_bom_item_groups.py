@@ -36,6 +36,10 @@ class TestBOMItemGroups(unittest.TestCase):
 			}
 			if group == "Finished Goods":
 				item_values.update({
+					# Physical-WIP integration fixtures must model the same batch
+					# control required by the production route validator.
+					"has_batch_no": 1,
+					"create_new_batch": 1,
 					"custom_size": "TEST-BOM-SIZE",
 					"custom_color": "TEST-BOM-COLOR",
 					"custom_product_category": "TEST-BOM-CATEGORY",
@@ -43,7 +47,12 @@ class TestBOMItemGroups(unittest.TestCase):
 					"custom_type_finish": "TEST-BOM-FINISH",
 					"gst_hsn_code": "39169090",
 				})
-			item = frappe.get_doc(item_values).insert(ignore_permissions=True, ignore_mandatory=True)
+			item = frappe.get_doc(item_values)
+			if group == "Finished Goods":
+				# Physical-WIP route validation also requires the authoritative
+				# stock-UOM-to-Meter conversion on the synthetic Finished Goods item.
+				item.set("uoms", [{"uom": "Meter", "conversion_factor": 1}])
+			item = item.insert(ignore_permissions=True, ignore_mandatory=True)
 			self.items[group] = item.name
 
 	@staticmethod
