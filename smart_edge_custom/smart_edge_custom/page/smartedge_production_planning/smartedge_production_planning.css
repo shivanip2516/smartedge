@@ -109,10 +109,11 @@
 	overflow-y: hidden;
 	height: 100%;
 	width: 100%;
-	scroll-behavior: smooth;
+	scroll-behavior: auto;
 	padding-bottom: 8px;
 	min-width: 0;
 	overscroll-behavior-x: contain;
+	-webkit-overflow-scrolling: touch;
 }
 
 .smartedge-planning .smartedge-board-scroll::-webkit-scrollbar,
@@ -1286,4 +1287,119 @@
 
 .se-wide-dialog .se-receiving-complete-note {
 	padding: 6px 0;
+}
+
+/* Completion popup: keep the grouped roll editor full-width and readable. */
+.se-extrusion-completion-dialog .modal-dialog {
+	width: min(1280px, calc(100vw - 32px));
+	max-width: calc(100vw - 32px);
+	margin: 24px auto;
+}
+
+.se-extrusion-completion-dialog .modal-content {
+	overflow: hidden;
+}
+
+.se-extrusion-completion-dialog .modal-body {
+	max-height: calc(100vh - 190px);
+	overflow-y: auto;
+	overflow-x: hidden;
+}
+
+.se-extrusion-completion-dialog .se-roll-packing-inputs {
+	width: 100%;
+	overflow-x: auto;
+	padding-top: 4px;
+}
+
+.se-extrusion-completion-dialog .se-roll-packing-inputs table {
+	width: 100%;
+	min-width: 720px;
+	table-layout: fixed;
+	margin-bottom: 0;
+}
+
+.se-extrusion-completion-dialog .se-roll-packing-inputs th,
+.se-extrusion-completion-dialog .se-roll-packing-inputs td {
+	vertical-align: middle;
+}
+
+.se-extrusion-completion-dialog .se-roll-packing-inputs th {
+	white-space: nowrap;
+	font-size: 12px;
+	font-weight: 600;
+}
+
+.se-extrusion-completion-dialog .se-roll-packing-inputs th:nth-child(1),
+.se-extrusion-completion-dialog .se-roll-packing-inputs td:nth-child(1),
+.se-extrusion-completion-dialog .se-roll-packing-inputs th:nth-child(2),
+.se-extrusion-completion-dialog .se-roll-packing-inputs td:nth-child(2) {
+	width: 30%;
+}
+
+.se-extrusion-completion-dialog .se-roll-packing-inputs th:nth-child(3),
+.se-extrusion-completion-dialog .se-roll-packing-inputs td:nth-child(3) {
+	width: 30%;
+}
+
+.se-extrusion-completion-dialog .se-roll-packing-inputs th:last-child,
+.se-extrusion-completion-dialog .se-roll-packing-inputs td:last-child {
+	width: 10%;
+	text-align: center;
+}
+
+.se-extrusion-completion-dialog .se-roll-packing-inputs .form-control {
+	min-width: 180px;
+}
+
+.se-extrusion-completion-dialog .se-roll-group-actions .btn {
+	width: 30px;
+	height: 30px;
+	padding: 0;
+}
+
+.se-extrusion-completion-dialog .se-add-roll-group {
+	margin-top: 12px;
+}
+
+.se-extrusion-completion-dialog .se-roll-group-summary {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+	width: 100%;
+	margin-top: 14px;
+	padding: 12px;
+	border: 1px solid var(--border-color, #d1d8dd);
+	border-radius: 6px;
+	background: var(--subtle-fg, #f8fafc);
+}
+
+.se-extrusion-completion-dialog .se-roll-group-summary__item {
+	display: flex;
+	flex: 1 1 180px;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+}
+
+.se-extrusion-completion-dialog .se-roll-group-summary__item span {
+	color: var(--text-muted, #64748b);
+	font-size: 11px;
+	white-space: nowrap;
+}
+
+.se-extrusion-completion-dialog .se-roll-group-summary__item strong {
+	font-size: 15px;
+}
+
+@media (max-width: 768px) {
+	.se-extrusion-completion-dialog .modal-dialog {
+		width: calc(100vw - 16px);
+		max-width: calc(100vw - 16px);
+		margin: 8px auto;
+	}
+
+	.se-extrusion-completion-dialog .se-roll-group-summary__item {
+		flex-basis: calc(50% - 10px);
+	}
 }

@@ -6,6 +6,7 @@ from smart_edge_custom.manufacturing.final_bom_generator import (
 	apply_item_configuration_defaults,
 	build_eb_route,
 	calculate_bom_preview,
+	get_finished_item_configuration,
 )
 from smart_edge_custom.setup import setup_smartedge_manufacturing
 
@@ -156,6 +157,34 @@ class TestFinalEBBOMGenerator(FrappeTestCase):
 			doc.set(fieldname, value)
 		doc.insert(ignore_permissions=True)
 		return doc
+
+	def test_finished_item_base_colour_link_resolves_to_item_without_mutation(self):
+		base_colour_item = self._ensure_item("TEST-AUTO-BASE-COLOUR", "Base Colour", "Kg")
+		if not frappe.db.exists("Base Colour", base_colour_item):
+			frappe.get_doc({
+				"doctype": "Base Colour",
+				"colour_name": base_colour_item,
+				"enabled": 1,
+			}).insert(ignore_permissions=True)
+
+		finished_item = self._ensure_item(
+			"TEST-FINAL-EB-LINKED-COLOUR",
+			"Finished Goods",
+			"Meter",
+			custom_size="2x24",
+			custom_color="TEST-GENERATOR-COLOR",
+			custom_product_category="TEST-GENERATOR-CATEGORY",
+			custom_product_type_design_category="Solid",
+			custom_type_finish="TEST-GENERATOR-HIGH-GLOSS",
+		)
+		frappe.db.set_value("Item", finished_item, "custom_base_colour", base_colour_item)
+
+		linked = get_finished_item_configuration(finished_item)
+		self.assertEqual(linked["base_colour_item"], base_colour_item)
+
+		unlinked = get_finished_item_configuration(self.items["TEST-FINAL-EB"])
+		self.assertIsNone(unlinked["base_colour_item"])
+		self.assertEqual(frappe.db.get_value("Item", finished_item, "custom_base_colour"), base_colour_item)
 
 	def test_solid_single_mould_route(self):
 		operations = [row[0] for row in build_eb_route(self.get_generator().as_dict())]

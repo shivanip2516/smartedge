@@ -1,5 +1,4 @@
 import re
-from decimal import Decimal
 
 import frappe
 from frappe import _
@@ -10,13 +9,11 @@ from erpnext.stock.doctype.item.item import get_uom_conv_factor
 BASE_COLOUR_DOCTYPE = "Base Colour"
 COLOUR_NAME_FIELD = "colour_name"
 BASE_COLOUR_ITEM_GROUP = "Base Colour"
-PIGMENT_ITEM_GROUP = "Pigments"
 
 
 def validate_base_colour(doc, method=None):
 	doc.weightage = validate_weightage(doc.get("weightage"))
 	validate_base_colour_item(doc.get(COLOUR_NAME_FIELD))
-	validate_pigment_rows(doc)
 
 
 def validate_weightage(weightage):
@@ -63,33 +60,6 @@ def validate_base_colour_item(item_code):
 		frappe.throw(_('Selected Base Colour Item must belong to Item Group "Base Colour".'))
 
 
-def validate_pigment_rows(doc):
-	base_item = get_base_colour_item_details(doc.get(COLOUR_NAME_FIELD))
-	total = Decimal("0")
-	for row in doc.get("pigments") or []:
-		if not row.pigment_item:
-			frappe.throw(_("Pigment Item is required in every pigment row."))
-
-		item = frappe.db.get_value("Item", row.pigment_item, ["item_group", "stock_uom"], as_dict=True)
-		if not item or item.item_group != PIGMENT_ITEM_GROUP:
-			frappe.throw(_('Selected Pigment Item must belong to Item Group "Pigments".'))
-		if row.uom and row.uom != item.stock_uom:
-			frappe.throw(
-				_(
-					"Saved UOM {0} for Pigment Item {1} does not match its Stock UOM {2}. "
-					"Review the legacy quantity before changing its UOM."
-				).format(frappe.bold(row.uom), frappe.bold(row.pigment_item), frappe.bold(item.stock_uom))
-			)
-
-		row.uom = item.stock_uom
-		row.quantity_kg = validate_quantity(row.quantity_kg)
-		total += Decimal(str(row.quantity_kg)) * Decimal(
-			str(get_conversion_factor(row.uom, base_item.stock_uom))
-		)
-
-	doc.total_kg = float(total)
-
-
 def get_base_colour_item_details(item_code):
 	if not item_code:
 		frappe.throw(_("Base Colour Item is required."))
@@ -118,65 +88,44 @@ def get_conversion_factor(from_uom, to_uom):
 	return factor
 
 
-def validate_quantity(quantity):
-	if quantity in (None, "") or isinstance(quantity, bool):
-		frappe.throw(_("Quantity must be greater than zero."))
-
-	quantity = flt(quantity)
-	if quantity <= 0:
-		frappe.throw(_("Quantity must be greater than zero."))
-
-	return quantity
-
-
-def parse_pigment_rows(rows):
-	if isinstance(rows, str):
-		rows = frappe.parse_json(rows or "[]")
-
-	return rows or []
-
-
-def calculate_recipe_total(item_code, rows, strict=True):
-	base_item = get_base_colour_item_details(item_code)
-	total = Decimal("0")
-	for row in parse_pigment_rows(rows):
-		pigment_item = (row.get("pigment_item") or "").strip()
-		if not pigment_item or row.get("quantity_kg") in (None, ""):
-			continue
-		item = frappe.db.get_value(
-			"Item", pigment_item, ["item_group", "stock_uom"], as_dict=True
-		)
-		if not item or item.item_group != PIGMENT_ITEM_GROUP or not item.stock_uom:
-			continue
-		if strict:
-			quantity = Decimal(str(validate_quantity(row.get("quantity_kg"))))
-		else:
-			quantity = Decimal(str(flt(row.get("quantity_kg"))))
-			if quantity <= 0:
-				continue
-		total += quantity * Decimal(str(get_conversion_factor(item.stock_uom, base_item.stock_uom)))
-
-	return {"total": float(total), "stock_uom": base_item.stock_uom}
+def get_active_base_colour_bom(item_code):
+	get_base_colour_item_details(item_code)
+	return frappe.db.get_value(
+		"BOM",
+		{"item": item_code, "docstatus": 1, "is_active": 1},
+		"name",
+		order_by="is_default desc, modified desc",
+	)
 
 
 @frappe.whitelist()
-def get_recipe_total(item_code, pigments=None):
+def get_base_colour_recipe(item_code):
 	if not frappe.has_permission(BASE_COLOUR_DOCTYPE, "read"):
 		frappe.throw(_("Not permitted to read Base Colour"), frappe.PermissionError)
-	return calculate_recipe_total(item_code, pigments, strict=False)
 
+	item = get_base_colour_item_details(item_code)
+	bom_name = get_active_base_colour_bom(item_code)
+	if not bom_name:
+		return {"item_code": item_code, "stock_uom": item.stock_uom, "bom_no": None, "items": [], "total": 0}
 
-def set_pigment_rows(doc, rows):
-	doc.set("pigments", [])
-	for row in parse_pigment_rows(rows):
-		doc.append(
-			"pigments",
+	bom = frappe.get_doc("BOM", bom_name)
+	return {
+		"item_code": item_code,
+		"stock_uom": item.stock_uom,
+		"bom_no": bom.name,
+		"output_qty": flt(bom.quantity),
+		"total": flt(bom.quantity),
+		"items": [
 			{
-				"pigment_item": (row.get("pigment_item") or "").strip(),
-				"uom": row.get("uom"),
-				"quantity_kg": row.get("quantity_kg"),
-			},
-		)
+				"item_code": row.item_code,
+				"qty": flt(row.qty),
+				"stock_qty": flt(row.stock_qty),
+				"uom": row.uom,
+				"conversion_factor": flt(row.conversion_factor),
+			}
+			for row in bom.items
+		],
+	}
 
 
 @frappe.whitelist()
@@ -191,40 +140,34 @@ def get_base_colours(search=None, start=0, page_length=50):
 	rows = frappe.get_list(
 		BASE_COLOUR_DOCTYPE,
 		filters=filters,
-		fields=["name", COLOUR_NAME_FIELD, "weightage", "total_kg"],
+		fields=["name", COLOUR_NAME_FIELD, "weightage", "enabled"],
 		order_by=f"weightage asc, {COLOUR_NAME_FIELD} asc",
 		start=int(start or 0),
 		page_length=int(page_length or 50),
 	)
 
 	for row in rows:
-		row.stock_uom = frappe.db.get_value("Item", row.get(COLOUR_NAME_FIELD), "stock_uom")
-		row.pigments = frappe.get_all(
-			"Base Colour Pigment",
-			filters={"parent": row.name, "parenttype": BASE_COLOUR_DOCTYPE},
-			fields=["pigment_item", "uom", "quantity_kg"],
-			order_by="idx asc",
-		)
+		recipe = get_base_colour_recipe(row.get(COLOUR_NAME_FIELD))
+		row.update({"stock_uom": recipe["stock_uom"], "bom_no": recipe["bom_no"], "recipe_total": recipe["total"]})
 
 	return rows
 
 
 @frappe.whitelist()
-def create_base_colour(colour_name, weightage, pigments=None):
+def create_base_colour(colour_name, weightage):
 	colour_name = validate_colour_name(colour_name)
 	weightage = validate_weightage(weightage)
 
 	doc = frappe.new_doc(BASE_COLOUR_DOCTYPE)
 	doc.set(COLOUR_NAME_FIELD, colour_name)
 	doc.weightage = weightage
-	set_pigment_rows(doc, pigments)
 	doc.insert()
 
 	return doc.name
 
 
 @frappe.whitelist()
-def update_base_colour(name, colour_name, weightage, pigments=None):
+def update_base_colour(name, colour_name, weightage):
 	colour_name = validate_colour_name(colour_name)
 	weightage = validate_weightage(weightage)
 
@@ -238,7 +181,6 @@ def update_base_colour(name, colour_name, weightage, pigments=None):
 
 	doc.set(COLOUR_NAME_FIELD, colour_name)
 	doc.weightage = weightage
-	set_pigment_rows(doc, pigments)
 	doc.save()
 
 	return doc.name

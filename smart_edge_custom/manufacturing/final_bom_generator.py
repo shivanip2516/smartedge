@@ -207,6 +207,7 @@ def get_finished_item_configuration(finished_item):
 	for fieldname in (
 		"custom_size",
 		"custom_color",
+		"custom_base_colour",
 		"custom_product_category",
 		"custom_product_type_design_category",
 		"custom_type_finish",
@@ -255,6 +256,7 @@ def get_finished_item_configuration(finished_item):
 		"item_group": item.item_group,
 		"stock_uom": item.stock_uom,
 		"custom_size": size_value,
+		"base_colour_item": get_base_colour_item_for_finished_item(item),
 		"custom_product_category": item.get("custom_product_category"),
 		"custom_product_type_design_category": item.get("custom_product_type_design_category"),
 		"custom_type_finish": item.get("custom_type_finish"),
@@ -269,6 +271,25 @@ def get_finished_item_configuration(finished_item):
 		"slitting_requirement": "None",
 		"source_warehouse": get_default_source_warehouse(finished_item),
 	}
+
+
+def get_base_colour_item_for_finished_item(item):
+	"""Resolve Item.custom_base_colour through Base Colour.colour_name."""
+	item_meta = frappe.get_meta("Item", cached=True)
+	link_field = item_meta.get_field("custom_base_colour")
+	if not link_field or link_field.fieldtype != "Link" or link_field.options != "Base Colour":
+		return None
+
+	base_colour_name = item.get("custom_base_colour")
+	if not base_colour_name or not frappe.db.exists("Base Colour", base_colour_name):
+		return None
+
+	base_colour_meta = frappe.get_meta("Base Colour", cached=True)
+	target_field = base_colour_meta.get_field("colour_name")
+	if not target_field or target_field.fieldtype != "Link" or target_field.options != "Item":
+		return None
+
+	return frappe.db.get_value("Base Colour", base_colour_name, target_field.fieldname) or None
 
 
 def get_size_details(size_name):

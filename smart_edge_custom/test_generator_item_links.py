@@ -67,7 +67,7 @@ class TestGeneratorItemLinks(unittest.TestCase):
 	def test_preview_planning_and_work_order_use_items_without_masters(self):
 		original_get_value, original_get_doc = frappe.db.get_value, frappe.get_doc
 		def get_value(doctype, *args, **kwargs):
-			self.assertNotIn(doctype, ("Compound", "Base Colour", "Compound Additive", "Base Colour Pigment"))
+			self.assertNotIn(doctype, ("Compound", "Base Colour", "Compound Additive"))
 			return original_get_value(doctype, *args, **kwargs)
 		def get_doc(doctype, *args, **kwargs):
 			if isinstance(doctype, str):
@@ -138,8 +138,7 @@ class TestGeneratorItemLinks(unittest.TestCase):
 	def test_historical_mapping_is_idempotent_and_preserves_existing_links(self):
 		master = frappe.get_doc({"doctype": "Compound", "compound_name": self.items["Compounds"],
 			"additives": [{"additive": self.items["Additives"], "quantity_kg": 3}]}).insert()
-		shade = frappe.get_doc({"doctype": "Base Colour", "colour_name": self.items["Base Colour"], "weightage": 5,
-			"pigments": [{"pigment_item": self.items["Pigments"], "quantity_kg": 3}]}).insert()
+		shade = frappe.get_doc({"doctype": "Base Colour", "colour_name": self.items["Base Colour"], "weightage": 5}).insert()
 		name = self.legacy_record(master.name, base_colour=shade.name)
 		already_set = self.legacy_record("MISSING-LEGACY-MASTER", self.items["Compounds"])
 		execute()

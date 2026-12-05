@@ -25,6 +25,49 @@ class TestRollPackingValidation(unittest.TestCase):
 		)
 		self.assertEqual(sum(row["meter_quantity"] for row in rows), 12100)
 
+	def test_grouped_rows_expand_to_individual_rolls(self):
+		rows = validate_roll_packing_details(
+			self.entry,
+			self.job,
+			3,
+			[
+				{"meter_per_roll": 100, "number_of_rolls": 2, "total_meter": 200},
+				{"meter_per_roll": 500, "number_of_rolls": 1, "total_meter": 500},
+			],
+			700,
+		)
+		self.assertEqual(rows, [
+			{"roll_no": 1, "meter_quantity": 100, "destination_warehouse": None},
+			{"roll_no": 2, "meter_quantity": 100, "destination_warehouse": None},
+			{"roll_no": 3, "meter_quantity": 500, "destination_warehouse": None},
+		])
+
+	def test_grouped_count_must_match_declared_roll_count(self):
+		self.assert_invalid([
+			{"meter_per_roll": 100, "number_of_rolls": 2, "total_meter": 200},
+		], actual=200, roll_count=3)
+
+	def test_grouped_total_meter_must_match_product(self):
+		self.assert_invalid([
+			{"meter_per_roll": 100, "number_of_rolls": 2, "total_meter": 201},
+		], actual=200, roll_count=2)
+
+	def test_150_rolls_expand_from_three_groups(self):
+		rows = validate_roll_packing_details(
+			self.entry,
+			self.job,
+			150,
+			[
+				{"meter_per_roll": 100, "number_of_rolls": 5, "total_meter": 500},
+				{"meter_per_roll": 1000, "number_of_rolls": 10, "total_meter": 10000},
+				{"meter_per_roll": 500, "number_of_rolls": 135, "total_meter": 67500},
+			],
+			78000,
+		)
+		self.assertEqual(len(rows), 150)
+		self.assertEqual(sum(row["meter_quantity"] for row in rows), 78000)
+		self.assertEqual(rows[-1]["roll_no"], 150)
+
 	def test_total_cannot_exceed_current_actual_completion(self):
 		self.assert_invalid(
 			[

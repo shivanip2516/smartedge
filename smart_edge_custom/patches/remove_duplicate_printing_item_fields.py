@@ -1,7 +1,6 @@
 import frappe
 
 DUPLICATE_ITEM_FIELDS = (
-	"Item-base_shade",
 	"Item-base_colour",
 	"Item-printing_1st_design",
 	"Item-printing_2nd_design",

@@ -38,7 +38,6 @@ SMARTEDGE_MANDATORY_ITEM_FIELDS = (
 	("gst_hsn_code", "HSN/SAC"),
 )
 WOOD_GRAIN_PRINTING_FIELDS = (
-	"custom_base_shade",
 	"custom_base_colour_printing",
 	"custom_1st_design_print",
 	"custom_2nd_design_print",

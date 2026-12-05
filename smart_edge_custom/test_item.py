@@ -102,6 +102,53 @@ class TestItemValidation(FrappeTestCase):
 
 		self.assertEqual(item.custom_type_short_code, "TST")
 
+	def test_item_base_colour_field_definition_and_optional_persistence(self):
+		meta = frappe.get_meta("Item")
+		field = meta.get_field("custom_base_colour")
+		self.assertIsNotNone(field)
+		self.assertEqual(field.label, "Base Colour")
+		self.assertEqual(field.fieldtype, "Link")
+		self.assertEqual(field.options, "Base Colour")
+		self.assertFalse(field.reqd)
+		self.assertFalse(field.read_only)
+		fieldnames = [item_field.fieldname for item_field in meta.fields]
+		self.assertEqual(fieldnames[fieldnames.index("custom_base_colour") - 1], "custom_color")
+
+		base_colour_item = self._new_item("TEST-BASE-COLOUR-LINK-ITEM", "Base Colour")
+		base_colour_item.insert(ignore_permissions=True)
+		base_colour = frappe.get_doc(
+			{
+				"doctype": "Base Colour",
+				"colour_name": base_colour_item.name,
+				"weightage": 5,
+			}
+		).insert(ignore_permissions=True)
+
+		selected = self._new_item("TEST-ITEM-WITH-BASE-COLOUR", "Base Colour")
+		selected.custom_base_colour = base_colour.name
+		selected.insert(ignore_permissions=True)
+		refreshed = frappe.get_doc("Item", selected.name)
+		self.assertEqual(refreshed.custom_base_colour, base_colour.name)
+
+		without_selection = self._new_item("TEST-ITEM-WITHOUT-BASE-COLOUR", "Base Colour")
+		without_selection.insert(ignore_permissions=True)
+		self.assertFalse(frappe.get_value("Item", without_selection.name, "custom_base_colour"))
+
+	def test_wood_grain_item_does_not_require_base_shade(self):
+		item = self._new_item("TEST-WOOD-GRAIN-WITHOUT-SHADE", "Products")
+		item.custom_size = "TEST-ITEM-SIZE"
+		item.custom_color = "TEST-ITEM-COLOR"
+		item.custom_product_category = "SS"
+		item.custom_product_type_design_category = "Wood Grain"
+		item.custom_type_finish = "TEST-ITEM-FINISH"
+		item.custom_base_colour_printing = "Yes"
+		item.custom_1st_design_print = "TEST-DESIGN-1"
+		item.custom_2nd_design_print = "TEST-DESIGN-2"
+		item.gst_hsn_code = "39169090"
+		item.insert(ignore_permissions=True)
+
+		self.assertFalse(hasattr(item, "custom_base_shade"))
+
 	@staticmethod
 	def _new_item(item_code, item_group):
 		return frappe.get_doc(

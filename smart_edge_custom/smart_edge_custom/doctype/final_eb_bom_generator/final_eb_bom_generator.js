@@ -29,14 +29,18 @@ frappe.ui.form.on("Final EB BOM Generator", {
 	},
 
 	async finished_item(frm) {
+		const request_id = (frm.__finished_item_request_id || 0) + 1;
+		frm.__finished_item_request_id = request_id;
+		frm.__base_colour_item_user_override = false;
 		await frm.set_value("finished_bom", null);
 		if (!frm.doc.finished_item) {
+			await set_automatic_base_colour_item(frm, null, request_id);
 			if (!is_weight_factor_locked(frm)) {
 				await frm.set_value("weight_factor", null);
 			}
 			return;
 		}
-		await fetch_finished_item_details(frm);
+		await fetch_finished_item_details(frm, request_id);
 		frm.preview_debounced();
 	},
 
@@ -68,6 +72,9 @@ frappe.ui.form.on("Final EB BOM Generator", {
 	},
 
 	base_colour_item(frm) {
+		if (!frm.__setting_automatic_base_colour && frm.__finished_item_fetch_pending) {
+			frm.__base_colour_item_user_override = true;
+		}
 		if (!frm.__applying_preview) frm.preview_debounced();
 	},
 
@@ -109,56 +116,88 @@ function install_meter_display_formatters(frm) {
 	}
 }
 
-async function fetch_finished_item_details(frm) {
+async function fetch_finished_item_details(frm, request_id) {
 	if (!frm.doc.finished_item) {
 		return;
 	}
+	const finished_item = frm.doc.finished_item;
+	frm.__finished_item_fetch_pending = true;
 
-	const response = await frappe.call({
-		method: "smart_edge_custom.manufacturing.final_bom_generator.get_finished_item_details",
-		args: {
-			finished_item: frm.doc.finished_item,
-		},
-	});
+	try {
+		const response = await frappe.call({
+			method: "smart_edge_custom.manufacturing.final_bom_generator.get_finished_item_details",
+			args: { finished_item },
+		});
 
-	const details = response.message || {};
-	const fields = [
-		"finished_item_name",
-		"item_group",
-		"stock_uom",
-		"custom_size",
-		"custom_product_category",
-		"custom_product_type_design_category",
-		"custom_type_finish",
-		"custom_type_short_code",
-		"custom_customer_order_code",
-		"thickness_mm",
-		"width_mm",
-		"printing_type",
-		"printing_route",
-		"extrusion_type",
-		"slitting_requirement",
-		"source_warehouse",
-	];
+		if (
+			request_id !== frm.__finished_item_request_id ||
+			frm.doc.finished_item !== finished_item
+		) {
+			return;
+		}
 
-	for (const fieldname of fields) {
-		if (details[fieldname] !== undefined && details[fieldname] !== null && details[fieldname] !== "") {
-			if (
-				["source_warehouse", "printing_route", "extrusion_type", "slitting_requirement"].includes(fieldname) &&
-				frm.doc[fieldname]
-			) {
-				continue;
+		const details = response.message || {};
+		const fields = [
+			"finished_item_name",
+			"item_group",
+			"stock_uom",
+			"custom_size",
+			"custom_product_category",
+			"custom_product_type_design_category",
+			"custom_type_finish",
+			"custom_type_short_code",
+			"custom_customer_order_code",
+			"thickness_mm",
+			"width_mm",
+			"printing_type",
+			"printing_route",
+			"extrusion_type",
+			"slitting_requirement",
+			"source_warehouse",
+		];
+
+		for (const fieldname of fields) {
+			if (details[fieldname] !== undefined && details[fieldname] !== null && details[fieldname] !== "") {
+				if (
+					["source_warehouse", "printing_route", "extrusion_type", "slitting_requirement"].includes(fieldname) &&
+					frm.doc[fieldname]
+				) {
+					continue;
+				}
+				await frm.set_value(fieldname, details[fieldname]);
 			}
-			await frm.set_value(fieldname, details[fieldname]);
+		}
+
+		if (
+			details.weight_factor !== undefined &&
+			details.weight_factor !== null &&
+			!is_weight_factor_locked(frm)
+		) {
+			await frm.set_value("weight_factor", details.weight_factor);
+		}
+
+		if (!frm.__base_colour_item_user_override) {
+			await set_automatic_base_colour_item(frm, details.base_colour_item || null, request_id);
+		}
+	} finally {
+		if (request_id === frm.__finished_item_request_id) {
+			frm.__finished_item_fetch_pending = false;
 		}
 	}
+}
 
+async function set_automatic_base_colour_item(frm, value, request_id) {
 	if (
-		details.weight_factor !== undefined &&
-		details.weight_factor !== null &&
-		!is_weight_factor_locked(frm)
+		request_id !== frm.__finished_item_request_id ||
+		frm.__base_colour_item_user_override
 	) {
-		await frm.set_value("weight_factor", details.weight_factor);
+		return;
+	}
+	frm.__setting_automatic_base_colour = true;
+	try {
+		await frm.set_value("base_colour_item", value || null);
+	} finally {
+		frm.__setting_automatic_base_colour = false;
 	}
 }
 

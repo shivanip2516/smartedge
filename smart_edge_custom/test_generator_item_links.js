@@ -13,7 +13,8 @@ global.flt = global.cint;
 vm.runInThisContext(fs.readFileSync(require.resolve("./smart_edge_custom/doctype/final_eb_bom_generator/final_eb_bom_generator.js"), "utf8"));
 const queries = {};
 const frm = {
-	doc: { compound_item: "ITEM-COMPOUND", base_colour_item: "ITEM-SHADE" },
+	doc: { compound_item: "ITEM-COMPOUND", base_colour_item: "ITEM-SHADE", stock_posting_mode: "Physical WIP" },
+	is_new: () => true,
 	set_query: (field, callback) => { queries[field] = callback; },
 };
 handlers.setup(frm);

@@ -91,14 +91,6 @@
   },
   {
    "child": 1,
-   "icon": "layers",
-   "label": "Base Shade",
-   "link_to": "Base Shade",
-   "link_type": "DocType",
-   "type": "Link"
-  },
-  {
-   "child": 1,
    "icon": "tags",
    "label": "Item Category",
    "link_to": "Item Category",

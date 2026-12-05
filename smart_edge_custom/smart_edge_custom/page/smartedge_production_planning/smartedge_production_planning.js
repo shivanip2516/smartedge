@@ -174,8 +174,6 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 		this.$filter_row = $(`<div class="se-filter-row"></div>`).appendTo(this.$body);
 		this.$board_container = $(`<div class="planning-board-container"></div>`).appendTo(this.$body);
 		this.$board_scroll = $(`<div class="smartedge-board-scroll"></div>`).appendTo(this.$board_container);
-		this.$board_container.on("scroll", () => this.close_card_menus());
-		this.$board_scroll.on("scroll", () => this.close_card_menus());
 		this.$board_scroll.on("wheel.smartedgePlanning", (event) => this.handle_board_wheel(event));
 		this.$board = $(`<div class="smartedge-week-board se-board"></div>`).appendTo(this.$board_scroll);
 		this.make_filters();
@@ -184,38 +182,13 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 	handle_board_wheel(event) {
 		const native_event = event.originalEvent;
 		const board = this.$board_scroll && this.$board_scroll[0];
-		if (!native_event || !board) {
+		if (!native_event || !board || !native_event.shiftKey || native_event.deltaX || !native_event.deltaY) {
 			return;
 		}
-
-		const inside_column_body = $(event.target).closest(".day-drop-zone").length > 0;
-		const delta_x = native_event.deltaX || 0;
-		const delta_y = native_event.deltaY || 0;
-		let horizontal_delta = 0;
-
-		if (native_event.shiftKey) {
-			horizontal_delta = Math.abs(delta_x) >= Math.abs(delta_y) ? delta_x : delta_y;
-		} else if (delta_x && (!inside_column_body || Math.abs(delta_x) > Math.abs(delta_y))) {
-			horizontal_delta = delta_x;
-		} else if (!inside_column_body && delta_y) {
-			horizontal_delta = delta_y;
-		}
-
-		if (!horizontal_delta) {
-			return;
-		}
-
-		const max_scroll_left = board.scrollWidth - board.clientWidth;
-		const next_scroll_left = Math.max(
-			0,
-			Math.min(max_scroll_left, board.scrollLeft + horizontal_delta)
-		);
-		if (next_scroll_left === board.scrollLeft) {
-			return;
-		}
-
+		// Trackpads and scrollbar dragging stay fully native.  This small fallback
+		// only maps Shift+wheel on browsers that do not perform that conversion.
 		event.preventDefault();
-		board.scrollLeft = next_scroll_left;
+		board.scrollLeft += native_event.deltaY;
 	}
 
 	make_filters() {
@@ -2001,11 +1974,11 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 		let selected_packing_roll_ids = (context.packing_assigned_roll_ids || []).length
 			? [...new Set(context.packing_assigned_roll_ids)]
 			: (context.packing_rolls || []).filter((row) => row.reserved_for_plan_entry).map((row) => row.name);
-		let roll_quantities = [];
-		let previous_roll_count = 1;
+		let roll_groups = [{ meter_per_roll: "", number_of_rolls: "" }];
 		let roll_input_rendering = false;
 		const dialog = new frappe.ui.Dialog({
 			title: __("Complete Process"),
+			size: "extra-large",
 			fields: [
 				{ fieldtype: "Section Break", label: __("Production Information") },
 				{ fieldtype: "Data", fieldname: "production_job", label: __("Production Job"), read_only: 1, default: context.production_job || card.production_job },
@@ -2057,15 +2030,15 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 					reqd: 1,
 					default: completion_defaults.actual_qty_meter,
 				},
-				{ fieldtype: "Section Break", label: __("Roll Packing Details"), hidden: !roll_packing_enabled },
+				{ fieldtype: "Float", fieldname: "actual_qty_kg", label: is_material ? __("Actual Completed Quantity ({0})", [context.quantity_uom || ""]) : __("Actual Kg"), precision: 6, reqd: kg_required, hidden: !kg_required, default: completion_defaults.actual_qty_kg },
 				{
 					fieldtype: "Int",
 					fieldname: "roll_count",
-					label: __("Number of Rolls"),
-					min: 1,
-					reqd: roll_packing_enabled,
+					label: __("Total Number of Rolls"),
+					min: 0,
+					reqd: false,
 					hidden: !roll_packing_enabled,
-					default: roll_packing_enabled ? 1 : 0,
+					default: 0,
 				},
 				{
 					fieldtype: "Link",
@@ -2074,19 +2047,6 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 					options: "Warehouse",
 					hidden: !roll_packing_enabled,
 				},
-				{ fieldtype: "HTML", fieldname: "roll_packing_inputs", hidden: !roll_packing_enabled, options: "" },
-				{
-					fieldtype: "Float",
-					fieldname: "total_roll_quantity",
-					label: __("Total Roll Quantity (m)"),
-					precision: "0",
-					read_only: 1,
-					hidden: !roll_packing_enabled,
-					default: 0,
-				},
-				{ fieldtype: "HTML", fieldname: "roll_reconciliation_message", hidden: !roll_packing_enabled, options: "" },
-				{ fieldtype: "HTML", fieldname: "roll_packing_message", hidden: !roll_packing_enabled, options: "" },
-				{ fieldtype: "Float", fieldname: "actual_qty_kg", label: is_material ? __("Actual Completed Quantity ({0})", [context.quantity_uom || ""]) : __("Actual Kg"), precision: 6, reqd: kg_required, hidden: !kg_required, default: completion_defaults.actual_qty_kg },
 				{ fieldtype: "Column Break" },
 				{ fieldtype: "Float", fieldname: "good_qty", label: output_label("Good Output"), precision: is_material ? 6 : "0", hidden: quantity_calculation_enabled, read_only: 1, default: is_material ? (context.good_qty || context.total_planned_quantity || 0) : completion_defaults.good_qty },
 				{ fieldtype: "Float", fieldname: "good_qty_kg", label: __("Good Output (Kg)"), precision: 6, hidden: !quantity_calculation_enabled, read_only: 1, default: completion_defaults.good_qty_kg },
@@ -2094,6 +2054,20 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 				{ fieldtype: "Float", fieldname: "rejected_qty_kg", label: __("Rejected Output (Kg)"), precision: 6, hidden: !quantity_calculation_enabled, default: context.rejected_qty_kg || 0 },
 				{ fieldtype: "Float", fieldname: "rework_qty", label: output_label("Rework"), precision: is_material ? 6 : "0", hidden: quantity_calculation_enabled, default: is_material ? (context.rework_qty || 0) : se_round_meter(context.rework_qty) },
 				{ fieldtype: "Float", fieldname: "rework_qty_kg", label: __("Rework (Kg)"), precision: 6, hidden: !quantity_calculation_enabled, default: context.rework_qty_kg || 0 },
+				{ fieldtype: "Section Break", label: __("Roll Quantity Details"), hidden: !roll_packing_enabled },
+				{ fieldtype: "HTML", fieldname: "roll_packing_inputs", hidden: !roll_packing_enabled, options: "" },
+				{ fieldtype: "HTML", fieldname: "roll_group_summary", hidden: !roll_packing_enabled, options: "" },
+				{
+					fieldtype: "Float",
+					fieldname: "total_roll_quantity",
+					label: __("Total Roll Quantity (m)"),
+					precision: "0",
+					read_only: 1,
+					hidden: true,
+					default: 0,
+				},
+				{ fieldtype: "HTML", fieldname: "roll_reconciliation_message", hidden: !roll_packing_enabled, options: "" },
+				{ fieldtype: "HTML", fieldname: "roll_packing_message", hidden: !roll_packing_enabled, options: "" },
 				{ fieldtype: "Section Break" },
 				{ fieldtype: "Float", fieldname: "usable_scrap", label: __("Usable Scrap"), precision: 6, hidden: !quantity_calculation_enabled, default: context.usable_scrap || 0 },
 				{ fieldtype: "Select", fieldname: "usable_scrap_uom", label: __("Usable Scrap UOM"), hidden: !quantity_calculation_enabled, options: uom_options(context.usable_scrap_uom_options, scrap_uom), default: scrap_uom },
@@ -2209,6 +2183,7 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 				}
 			},
 		});
+		dialog.$wrapper.addClass("se-extrusion-completion-dialog");
 		const render_packing_roll_selection = () => {
 			if (!packing_roll_selection_enabled) return;
 			const rolls = [...new Map((context.packing_rolls || []).map((row) => [row.name, row])).values()];
@@ -2239,56 +2214,75 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 				: __("Unallocated balance: {0} m. Allocate it to rolls or record it through the approved loss/scrap workflow.", [remaining.toLocaleString()]);
 			wrapper.html(`<div class="text-${balanced ? "success" : "danger"}"><strong>${frappe.utils.escape_html(message)}</strong></div>`);
 		};
+		const update_roll_group_summary = (total_rolls, total_meter) => {
+			const declared = Number(dialog.get_value("roll_count"));
+			const entered = Number.isFinite(total_rolls) ? total_rolls : 0;
+			const remaining = (Number.isInteger(declared) ? declared : 0) - entered;
+			dialog.fields_dict.roll_group_summary?.$wrapper.html(`<div class="se-roll-group-summary" role="status">
+				<div class="se-roll-group-summary__item"><span>${__("Declared Total Rolls")}</span><strong>${Number.isInteger(declared) ? declared.toLocaleString() : "-"}</strong></div>
+				<div class="se-roll-group-summary__item"><span>${__("Total Rolls Entered")}</span><strong>${entered.toLocaleString()}</strong></div>
+				<div class="se-roll-group-summary__item"><span>${__("Remaining Rolls")}</span><strong class="${remaining < 0 ? "text-danger" : ""}">${remaining.toLocaleString()}</strong></div>
+				<div class="se-roll-group-summary__item"><span>${__("Total Production Meter")}</span><strong>${Number.isFinite(total_meter) ? total_meter.toLocaleString() : "0"} m</strong></div>
+			</div>`);
+		};
 		const get_current_actual_meter = () => {
 			const actual = read_meter_field_value(dialog.get_field("actual_qty_meter"));
 			return actual === undefined ? NaN : actual;
 		};
+		const set_roll_group_visibility = () => {
+			const declared = Number(dialog.get_value("roll_count"));
+			const show_groups = Number.isInteger(declared) && declared > 0;
+			dialog.fields_dict.roll_packing_inputs?.$wrapper.toggle(show_groups);
+			dialog.fields_dict.roll_group_summary?.$wrapper.toggle(show_groups);
+		};
 		const update_roll_total = () => {
-			const total = sum_roll_quantities(roll_quantities);
+			const total = roll_groups.reduce((sum, group) => {
+				const meter = Number(group.meter_per_roll);
+				const count = Number(group.number_of_rolls);
+				return sum + (Number.isInteger(meter) && meter > 0 && Number.isInteger(count) && count > 0 ? meter * count : 0);
+			}, 0);
+			const entered = roll_groups.reduce((sum, group) => {
+				const count = Number(group.number_of_rolls);
+				return sum + (Number.isInteger(count) && count > 0 ? count : 0);
+			}, 0);
 			dialog.set_value("total_roll_quantity", total);
+			update_roll_group_summary(entered, total);
+			set_roll_group_visibility();
+			if (Number(dialog.get_value("roll_count")) === 0 && entered === 0) {
+				set_roll_message(__("No-roll production selected."));
+				return;
+			}
 			const actual = get_current_actual_meter();
 			set_roll_reconciliation(actual, total);
 			if (roll_packing_enabled && Number.isFinite(actual) && total > actual) {
 				set_roll_message(__("Roll quantities exceed the accountable extrusion output."), "danger");
 			} else if (roll_packing_enabled) {
-				set_roll_message(__("Enter a positive whole-meter quantity for every roll."));
+				set_roll_message(__("Enter a positive whole-meter quantity and roll count for every group."));
 			}
 		};
-		const render_roll_inputs = (requested_count) => {
+		const render_roll_inputs = () => {
 			if (roll_input_rendering || !roll_packing_enabled) return;
-			const count = Number(requested_count);
-			if (!Number.isInteger(count) || count < 1) {
-				dialog.fields_dict.roll_packing_inputs.$wrapper.empty();
-				set_roll_message(__("Number of Rolls must be a positive whole number."), "danger");
-				return;
-			}
-			if (count < previous_roll_count && roll_quantities.slice(count).some((value) => String(value ?? "").trim() !== "")) {
-				frappe.confirm(
-					__("Reducing the number of rolls will discard entered quantities. Continue?"),
-					() => {
-						roll_quantities = roll_quantities.slice(0, count);
-						previous_roll_count = count;
-						render_roll_inputs(count);
-					},
-					() => dialog.set_value("roll_count", previous_roll_count),
-				);
-				return;
-			}
 			roll_input_rendering = true;
 			try {
-				roll_quantities = Array.from({ length: count }, (_, index) => roll_quantities[index] ?? "");
-				previous_roll_count = count;
-				const html = roll_quantities.map((value, index) => `
-					<div class="form-group se-roll-packing-row">
-						<label class="control-label">${__("Roll {0} (m)", [index + 1])}</label>
-						<input type="number" class="form-control se-roll-quantity" data-roll-index="${index}" min="1" step="1" inputmode="numeric" value="${frappe.utils.escape_html(String(value))}">
-					</div>
-				`).join("");
-				dialog.fields_dict.roll_packing_inputs.$wrapper.html(`<div class="se-roll-packing-inputs">${html}</div>`);
-				dialog.fields_dict.roll_packing_inputs.$wrapper.find(".se-roll-quantity").on("input change", (event) => {
-					const index = Number(event.currentTarget.dataset.rollIndex);
-					roll_quantities[index] = event.currentTarget.value;
+				const html = roll_groups.map((group, index) => `<tr>
+					<td><input type="number" class="form-control se-roll-group-meter" data-group-index="${index}" min="1" step="1" inputmode="numeric" value="${frappe.utils.escape_html(String(group.meter_per_roll))}"></td>
+					<td><input type="number" class="form-control se-roll-group-count" data-group-index="${index}" min="1" step="1" inputmode="numeric" value="${frappe.utils.escape_html(String(group.number_of_rolls))}"></td>
+					<td class="se-roll-group-total">0 m</td>
+					<td class="se-roll-group-actions"><button type="button" class="btn btn-xs btn-default se-remove-roll-group" data-group-index="${index}" title="${__("Remove group")}" aria-label="${__("Remove group")}" ${roll_groups.length === 1 ? "disabled" : ""}><i class="fa fa-trash" aria-hidden="true"></i></button></td>
+				</tr>`).join("");
+				dialog.fields_dict.roll_packing_inputs.$wrapper.html(`<div class="se-roll-packing-inputs"><table class="table table-bordered"><thead><tr><th>${__("Meter per Roll")}</th><th>${__("Number of Rolls")}</th><th>${__("Total Meter")}</th><th>${__("Remove")}</th></tr></thead><tbody>${html}</tbody></table><button type="button" class="btn btn-secondary btn-sm se-add-roll-group">${__("Add Group")}</button></div>`);
+				dialog.fields_dict.roll_packing_inputs.$wrapper.find(".se-roll-group-meter, .se-roll-group-count").on("input change", (event) => {
+					const index = Number(event.currentTarget.dataset.groupIndex);
+					roll_groups[index][event.currentTarget.classList.contains("se-roll-group-meter") ? "meter_per_roll" : "number_of_rolls"] = event.currentTarget.value;
 					update_roll_total();
+					const meter = Number(roll_groups[index].meter_per_roll), count = Number(roll_groups[index].number_of_rolls);
+					$(event.currentTarget).closest("tr").find(".se-roll-group-total").text(Number.isInteger(meter) && meter > 0 && Number.isInteger(count) && count > 0 ? `${(meter * count).toLocaleString()} m` : "-");
+				});
+				dialog.fields_dict.roll_packing_inputs.$wrapper.find(".se-add-roll-group").on("click", () => { roll_groups.push({ meter_per_roll: "", number_of_rolls: "" }); render_roll_inputs(); });
+				dialog.fields_dict.roll_packing_inputs.$wrapper.find(".se-remove-roll-group").on("click", (event) => { roll_groups.splice(Number(event.currentTarget.dataset.groupIndex), 1); render_roll_inputs(); });
+				dialog.fields_dict.roll_packing_inputs.$wrapper.find("tbody tr").each((index, row) => {
+					const meter = Number(roll_groups[index].meter_per_roll), count = Number(roll_groups[index].number_of_rolls);
+					$(row).find(".se-roll-group-total").text(Number.isInteger(meter) && meter > 0 && Number.isInteger(count) && count > 0 ? `${(meter * count).toLocaleString()} m` : "-");
 				});
 				update_roll_total();
 			} finally {
@@ -2297,28 +2291,30 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 		};
 		const collect_roll_details = () => {
 			const count_text = String(dialog.get_value("roll_count") ?? "").trim();
-			if (!/^\d+$/.test(count_text) || Number(count_text) < 1) {
+			if (count_text === "0" && roll_groups.every((group) => !String(group.meter_per_roll || "").trim() && !String(group.number_of_rolls || "").trim())) {
+				return { roll_count: 0, rows: [] };
+			}
+			if (!/^[1-9]\d*$/.test(count_text)) {
 				set_roll_message(__("Number of Rolls must be a positive whole number."), "danger");
 				return null;
 			}
 			const count = Number(count_text);
-			const inputs = dialog.fields_dict.roll_packing_inputs.$wrapper.find(".se-roll-quantity");
-			if (inputs.length !== count) {
-				set_roll_message(__("Number of Rolls must match the number of roll quantities."), "danger");
-				return null;
-			}
 			const rows = [];
 			let total = 0;
-			for (let index = 0; index < inputs.length; index += 1) {
-				const value = String(inputs[index].value || "").trim();
-				if (!/^[1-9]\d*$/.test(value)) {
-					set_roll_message(__("Each roll must have a positive whole-meter quantity."), "danger");
+			let entered = 0;
+			for (const group of roll_groups) {
+				const meter = String(group.meter_per_roll || "").trim();
+				const group_count = String(group.number_of_rolls || "").trim();
+				if (!/^[1-9]\d*$/.test(meter) || !/^[1-9]\d*$/.test(group_count)) {
+					set_roll_message(__("Meter per Roll and Number of Rolls must be positive whole numbers."), "danger");
 					return null;
 				}
-				const meter_quantity = Number(value);
-				rows.push({ roll_no: index + 1, meter_quantity, destination_warehouse: dialog.get_value("roll_destination_warehouse") || null });
-				total += meter_quantity;
+				const meter_quantity = Number(meter), count_value = Number(group_count);
+				entered += count_value;
+				total += meter_quantity * count_value;
+				rows.push({ meter_per_roll: meter_quantity, number_of_rolls: count_value, total_meter: meter_quantity * count_value, destination_warehouse: dialog.get_value("roll_destination_warehouse") || null });
 			}
+			if (entered !== count) { set_roll_message(__("Grouped roll counts must exactly match Total Number of Rolls."), "danger"); return null; }
 			dialog.set_value("total_roll_quantity", total);
 			const actual = get_current_actual_meter();
 			const loss = quantity_calculation_enabled
@@ -2335,8 +2331,7 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 			return { roll_count: count, rows };
 		};
 		if (roll_packing_enabled) {
-			dialog.fields_dict.roll_count.df.onchange = () => render_roll_inputs(dialog.get_value("roll_count"));
-			dialog.fields_dict.roll_count.$input?.on("input change", () => render_roll_inputs(dialog.get_value("roll_count")));
+			dialog.fields_dict.roll_count.$input?.on("input change", update_roll_total);
 			dialog.fields_dict.actual_qty_meter.$input?.on("input change", update_roll_total);
 			for (const fieldname of ["good_qty", "rejected_qty", "rework_qty", "good_qty_kg", "rejected_qty_kg", "rework_qty_kg", "usable_scrap", "unusable_scrap"]) {
 				dialog.fields_dict[fieldname]?.$input?.on("input change", update_roll_total);
@@ -2344,7 +2339,7 @@ smart_edge_custom.ProductionPlanningBoard = class ProductionPlanningBoard {
 		}
 		dialog.show();
 		render_packing_roll_selection();
-		if (roll_packing_enabled) render_roll_inputs(1);
+		if (roll_packing_enabled) render_roll_inputs();
 		const set_completion_quantity_message = (message, indicator = "muted") => {
 			const $help = dialog.fields_dict.good_qty_kg?.$wrapper?.find(".help-box");
 			if ($help?.length) {

@@ -1,5 +1,6 @@
 [pre_model_sync]
 smart_edge_custom.patches.migrate_generator_material_items
+smart_edge_custom.patches.guard_base_colour_pigment_removal
 # Patches added in this section will be executed before doctypes are migrated
 # Read docs to understand patches: https://frappeframework.com/docs/v14/user/en/database-migrations
 
@@ -27,7 +28,6 @@ smart_edge_custom.patches.migrate_production_job_operator_to_employee
 smart_edge_custom.patches.fix_item_base_colour_custom_field
 smart_edge_custom.patches.remove_item_base_colour_fields
 smart_edge_custom.patches.setup_batch_wise_manufacturing
-smart_edge_custom.patches.recalculate_base_colour_totals_in_stock_uom
 smart_edge_custom.patches.setup_required_material_planning
 smart_edge_custom.patches.link_required_material_work_orders
 smart_edge_custom.patches.ensure_smartedge_desktop_registration
@@ -41,3 +41,6 @@ smart_edge_custom.patches.prepare_workstation_capacity_rows
 smart_edge_custom.patches.rename_scrap_recovery_analytics_report
 smart_edge_custom.patches.synchronize_final_eb_workflow_status
 smart_edge_custom.patches.setup_sales_order_planning_status
+smart_edge_custom.patches.restore_item_base_colour_link
+smart_edge_custom.patches.remove_base_shade
+smart_edge_custom.patches.cleanup_base_colour_pigment_metadata

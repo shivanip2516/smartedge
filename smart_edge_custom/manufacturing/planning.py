@@ -3826,6 +3826,10 @@ def validate_roll_packing_details(entry, job, roll_count, roll_packing_details, 
 		if roll_count not in (None, "", 0, "0") or roll_packing_details not in (None, "", [], "[]"):
 			frappe.throw(_("Roll Packing Details are only available for extrusion operations."))
 		return []
+	if roll_count in (None, "", 0, "0") and roll_packing_details in (None, "", [], "[]"):
+		# Extrusion may still be completed as non-roll production.  Keep this
+		# explicit zero-roll path compatible with callers that omit roll data.
+		return []
 	if isinstance(roll_packing_details, str):
 		try:
 			roll_packing_details = json.loads(roll_packing_details)
@@ -3840,31 +3844,60 @@ def validate_roll_packing_details(entry, job, roll_count, roll_packing_details, 
 		roll_count_value = int(roll_count_text)
 	except (TypeError, ValueError, OverflowError):
 		frappe.throw(_("Number of Rolls must be a positive whole number."))
-	if len(roll_packing_details) != roll_count_value:
-		frappe.throw(_("Number of Rolls must match the number of roll quantities."))
-
-	rows = []
-	seen_roll_numbers = set()
-	total = 0
-	for row in roll_packing_details:
-		if not isinstance(row, dict) or set(row) - {"roll_no", "meter_quantity", "destination_warehouse"}:
-			frappe.throw(_("Each roll entry must contain only Roll No, Meter Quantity and Destination Warehouse."))
-		try:
-			roll_no_text = str(row.get("roll_no")).strip()
-			meter_text = str(row.get("meter_quantity")).strip()
-			if not re.fullmatch(r"[1-9][0-9]*", roll_no_text) or not re.fullmatch(r"[1-9][0-9]*", meter_text):
-				raise ValueError
-			roll_no = int(roll_no_text)
-			meter_quantity = int(meter_text)
-		except (TypeError, ValueError, OverflowError):
-			frappe.throw(_("Each roll must have a positive whole-meter quantity."))
-		if roll_no in seen_roll_numbers or roll_no < 1 or roll_no > roll_count_value:
-			frappe.throw(_("Roll numbers must be unique and sequential from 1 to {0}.").format(roll_count_value))
-		seen_roll_numbers.add(roll_no)
-		rows.append({"roll_no": roll_no, "meter_quantity": meter_quantity, "destination_warehouse": row.get("destination_warehouse")})
-		total += meter_quantity
-	if seen_roll_numbers != set(range(1, roll_count_value + 1)):
-		frappe.throw(_("Roll numbers must be sequential from 1 to {0}.").format(roll_count_value))
+	grouped = any(isinstance(row, dict) and "meter_per_roll" in row for row in roll_packing_details)
+	if grouped:
+		if any(not isinstance(row, dict) or "meter_per_roll" not in row for row in roll_packing_details):
+			frappe.throw(_("Do not mix grouped and individual roll entries."))
+		allowed = {"meter_per_roll", "number_of_rolls", "total_meter", "destination_warehouse"}
+		rows = []
+		entered = 0
+		roll_no = 1
+		for group in roll_packing_details:
+			if set(group) - allowed:
+				frappe.throw(_("Each grouped roll entry must contain Meter per Roll, Number of Rolls and Total Meter."))
+			try:
+				meter_text = str(group.get("meter_per_roll")).strip()
+				count_text = str(group.get("number_of_rolls")).strip()
+				if not re.fullmatch(r"[1-9][0-9]*", meter_text) or not re.fullmatch(r"[1-9][0-9]*", count_text):
+					raise ValueError
+				meter_quantity = int(meter_text)
+				group_count = int(count_text)
+				if "total_meter" in group and int(str(group.get("total_meter")).strip()) != meter_quantity * group_count:
+					raise ValueError
+			except (TypeError, ValueError, OverflowError):
+				frappe.throw(_("Meter per Roll and Number of Rolls must be positive whole numbers, and Total Meter must match their product."))
+			entered += group_count
+			if entered > roll_count_value:
+				frappe.throw(_("Grouped roll counts cannot exceed Total Number of Rolls."))
+			for _ in range(group_count):
+				rows.append({"roll_no": roll_no, "meter_quantity": meter_quantity, "destination_warehouse": group.get("destination_warehouse")})
+				roll_no += 1
+		if entered != roll_count_value:
+			frappe.throw(_("Grouped roll counts ({0}) must exactly match Total Number of Rolls ({1}).").format(entered, roll_count_value))
+	else:
+		if len(roll_packing_details) != roll_count_value:
+			frappe.throw(_("Number of Rolls must match the number of roll quantities."))
+		rows = []
+		seen_roll_numbers = set()
+		for row in roll_packing_details:
+			if not isinstance(row, dict) or set(row) - {"roll_no", "meter_quantity", "destination_warehouse"}:
+				frappe.throw(_("Each roll entry must contain only Roll No, Meter Quantity and Destination Warehouse."))
+			try:
+				roll_no_text = str(row.get("roll_no")).strip()
+				meter_text = str(row.get("meter_quantity")).strip()
+				if not re.fullmatch(r"[1-9][0-9]*", roll_no_text) or not re.fullmatch(r"[1-9][0-9]*", meter_text):
+					raise ValueError
+				roll_no = int(roll_no_text)
+				meter_quantity = int(meter_text)
+			except (TypeError, ValueError, OverflowError):
+				frappe.throw(_("Each roll must have a positive whole-meter quantity."))
+			if roll_no in seen_roll_numbers or roll_no < 1 or roll_no > roll_count_value:
+				frappe.throw(_("Roll numbers must be unique and sequential from 1 to {0}.").format(roll_count_value))
+			seen_roll_numbers.add(roll_no)
+			rows.append({"roll_no": roll_no, "meter_quantity": meter_quantity, "destination_warehouse": row.get("destination_warehouse")})
+		if seen_roll_numbers != set(range(1, roll_count_value + 1)):
+			frappe.throw(_("Roll numbers must be sequential from 1 to {0}.").format(roll_count_value))
+	total = sum(row["meter_quantity"] for row in rows)
 	if not math.isfinite(float(actual_qty_meter)) or total > int(actual_qty_meter):
 		frappe.throw(
 			_("Total roll quantity ({0} m) cannot exceed actual completed production quantity ({1} m).").format(
