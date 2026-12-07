@@ -46,3 +46,4 @@ smart_edge_custom.patches.remove_base_shade
 smart_edge_custom.patches.cleanup_base_colour_pigment_metadata
 smart_edge_custom.patches.ensure_todo_task_timeline_fields
 smart_edge_custom.patches.ensure_task_customer_field
+smart_edge_custom.patches.ensure_task_assigned_by_field

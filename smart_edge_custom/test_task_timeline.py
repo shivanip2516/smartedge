@@ -7,7 +7,6 @@ from smart_edge_custom.task_timeline import (
 	TODO_TASK_TIMELINE_FIELDS,
 	TASK_ASSIGNED_BY_FIELD,
 	TASK_CUSTOMER_FIELD,
-	backfill_task_assigned_by_name,
 	populate_todo_task_timeline,
 )
 
@@ -121,50 +120,32 @@ class TestTaskTimelineOnTodo(IntegrationTestCase):
 	def test_non_task_todo_is_not_populated(self):
 		todo = frappe._dict(reference_type="Lead", reference_name="LEAD-NON-TASK", set=lambda *_: None)
 		populate_todo_task_timeline(todo)
-		self.assertFalse(hasattr(todo, "custom_task_type"))
+		self.assertIsNone(todo.get("custom_task_type"))
 
-	def test_assigned_by_uses_active_assigners_and_clears_after_removal(self):
-		from frappe.desk.form import assign_to
-
-		task = self._new_task()
-		self._assign(task, [self.assignee_one])
-		actor_name = frappe.db.get_value("User", self.actor, "full_name")
-		self.assertEqual(frappe.db.get_value("Task", task.name, "custom_assigned_by_name"), actor_name)
-
-		frappe.set_user("Administrator")
-		assign_to._add({"doctype": "Task", "name": task.name, "assign_to": [self.assignee_two]})
-		admin_name = frappe.db.get_value("User", "Administrator", "full_name")
-		self.assertEqual(
-			frappe.db.get_value("Task", task.name, "custom_assigned_by_name"),
-			f"{actor_name}, {admin_name}",
-		)
-
-		first_todo = frappe.get_all(
-			"ToDo",
-			filters={
-				"reference_type": "Task",
-				"reference_name": task.name,
-				"allocated_to": self.assignee_one,
-				"status": "Open",
-			},
-			pluck="name",
-			limit=1,
-		)[0]
-		assign_to.set_status("Task", task.name, todo=first_todo, assign_to=self.assignee_one, status="Closed")
-		self.assertEqual(frappe.db.get_value("Task", task.name, "custom_assigned_by_name"), admin_name)
-
-	def test_assigned_by_field_metadata_and_report_only_backfill(self):
+	def test_assigned_by_field_metadata_and_default(self):
 		meta = frappe.get_meta("Task")
 		field = meta.get_field(TASK_ASSIGNED_BY_FIELD["fieldname"])
-		self.assertTrue(field.read_only)
+		self.assertEqual(field.fieldtype, "Link")
+		self.assertEqual(field.options, "User")
+		self.assertFalse(field.read_only)
+		self.assertTrue(field.reqd)
 		self.assertTrue(field.in_list_view)
 		self.assertTrue(field.in_standard_filter)
-		self.assertTrue(field.no_copy)
 		self.assertEqual(field.insert_after, "type")
+		self.assertEqual(field.default, "__user")
+		self.assertEqual(field.link_filters, '[["User", "enabled", "=", 1]]')
 
-		report = backfill_task_assigned_by_name(task_names=[f"NO-SUCH-TASK-{self.suffix}"])
-		self.assertTrue(report["dry_run"])
-		self.assertEqual(report["count"], 0)
+	def test_assigned_by_defaults_only_when_new_task_field_is_empty(self):
+		from smart_edge_custom.task_assignment import set_default_task_assigned_by
+
+		frappe.set_user(self.actor)
+		task = frappe._dict(custom_assigned_by_name=None)
+		set_default_task_assigned_by(task)
+		self.assertEqual(task.custom_assigned_by_name, self.actor)
+
+		task = frappe._dict(custom_assigned_by_name=self.assignee_two)
+		set_default_task_assigned_by(task)
+		self.assertEqual(task.custom_assigned_by_name, self.assignee_two)
 
 	def test_customer_field_metadata_is_optional_and_not_in_task_list(self):
 		meta = frappe.get_meta("Task")

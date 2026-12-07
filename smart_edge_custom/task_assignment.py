@@ -25,8 +25,56 @@ def _can_grant_task_share(task):
 	"""Require the assigning actor to have both Share and Write on the Task."""
 	if getattr(getattr(frappe, "session", None), "user", None) == "Administrator":
 		return True
-	return frappe.has_permission(TASK_DOCTYPE, "share", doc=task, print_logs=False) and frappe.has_permission(
-		TASK_DOCTYPE, "write", doc=task, print_logs=False
+	return frappe.has_permission(TASK_DOCTYPE, "share", doc=task) and frappe.has_permission(
+		TASK_DOCTYPE, "write", doc=task
+	)
+
+
+def set_default_task_assigned_by(task, method=None):
+	"""Set Assigned By only for a new Task when the field is empty."""
+	if not getattr(task, "custom_assigned_by_name", None):
+		user = getattr(getattr(frappe, "session", None), "user", None)
+		if user and user != "Guest":
+			task.custom_assigned_by_name = user
+
+
+def notify_task_assigned_by_on_update(task, method=None):
+	"""Notify the selected Assigned By user when an active assignee saves a Task."""
+	assigned_by = getattr(task, "custom_assigned_by_name", None)
+	actor = getattr(getattr(frappe, "session", None), "user", None)
+	if not assigned_by or not actor or actor in ("Guest", assigned_by):
+		return
+
+	if not frappe.db.exists(
+		"ToDo",
+		{
+			"reference_type": TASK_DOCTYPE,
+			"reference_name": task.name,
+			"allocated_to": actor,
+			"status": ACTIVE_ASSIGNMENT_STATUS,
+		},
+	):
+		return
+
+	from frappe.desk.doctype.notification_log.notification_log import (
+		enqueue_create_notification,
+		get_title,
+		get_title_html,
+	)
+
+	title = get_title(TASK_DOCTYPE, task.name)
+	enqueue_create_notification(
+		assigned_by,
+		{
+			"type": "Alert",
+			"document_type": TASK_DOCTYPE,
+			"document_name": task.name,
+			"subject": frappe._("{0} updated Task {1}").format(
+				frappe.bold(frappe.get_cached_value("User", actor, "full_name") or actor),
+				get_title_html(title),
+			),
+			"from_user": actor,
+		},
 	)
 
 

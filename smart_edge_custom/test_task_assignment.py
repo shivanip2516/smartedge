@@ -86,6 +86,52 @@ class TestTaskAssignmentSharing(IntegrationTestCase):
 			self.assertFalse(frappe.has_permission("Task", "read", doc=other_task))
 			frappe.set_user(self.actor)
 
+	def test_self_assignment_uses_current_user_as_assigned_by(self):
+		from frappe.desk.form import assign_to
+
+		task = self._new_task(f"Task self-assignment test {self.suffix}")
+		frappe.set_user(self.actor)
+
+		assign_to._add(
+			{
+				"doctype": "Task",
+				"name": task.name,
+				"assign_to": [self.actor],
+			},
+			ignore_permissions=False,
+		)
+
+		todos = frappe.get_all(
+			"ToDo",
+			filters={
+				"reference_type": "Task",
+				"reference_name": task.name,
+				"allocated_to": self.actor,
+				"status": "Open",
+			},
+			fields=["name", "assigned_by"],
+		)
+		self.assertEqual(len(todos), 1)
+		self.assertEqual(todos[0].assigned_by, self.actor)
+		self.assertEqual(
+			(self._share(task, self.actor).read, self._share(task, self.actor).write),
+			(1, 1),
+		)
+
+	def test_v16_public_has_permission_signature_is_used(self):
+		from smart_edge_custom import task_assignment
+
+		task = frappe._dict(doctype="Task", name=f"TASK-{self.suffix}")
+		original_user = frappe.session.user
+		frappe.set_user(self.actor)
+		with patch.object(frappe, "has_permission", side_effect=[True, True]) as has_permission:
+			self.assertTrue(task_assignment._can_grant_task_share(task))
+		frappe.set_user(original_user)
+
+		self.assertEqual(has_permission.call_count, 2)
+		for call in has_permission.call_args_list:
+			self.assertNotIn("print_logs", call.kwargs)
+
 	def test_unassignment_retains_existing_share_and_reassignment_grants_new_user(self):
 		from frappe.desk.form import assign_to
 
@@ -109,12 +155,12 @@ class TestTaskAssignmentSharing(IntegrationTestCase):
 		from frappe.desk.form import assign_to
 
 		task = self._new_task(f"Task manual share test {self.suffix}")
-		frappe.share.add("Task", task.name, self.assignee_one, write=1, submit=1, share=1)
+		frappe.share.add("Task", task.name, self.assignee_one, write=1, share=1)
 		frappe.set_user(self.actor)
 		assign_to._add({"doctype": "Task", "name": task.name, "assign_to": [self.assignee_one]})
 
 		share = self._share(task, self.assignee_one)
-		self.assertEqual((share.read, share.write, share.submit, share.share), (1, 1, 1, 1))
+		self.assertEqual((share.read, share.write, share.submit, share.share), (1, 1, 0, 1))
 
 	def test_unauthorized_actor_cannot_escalate_task_share(self):
 		task = self._new_task(f"Unauthorized task share test {self.suffix}")
