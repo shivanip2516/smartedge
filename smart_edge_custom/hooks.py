@@ -206,6 +206,20 @@ has_permission = {
 # }
 
 doc_events = {
+	"ToDo": {
+		"before_insert": "smart_edge_custom.task_timeline.populate_todo_task_timeline",
+		"after_insert": [
+			"smart_edge_custom.task_assignment.grant_task_assignment_access",
+			"smart_edge_custom.task_timeline.sync_task_assigned_by_from_todo",
+		],
+		"on_update": [
+			"smart_edge_custom.task_assignment.audit_task_assignment_update",
+			"smart_edge_custom.task_timeline.sync_task_assigned_by_from_todo",
+		],
+	},
+	"Task": {
+		"on_update": "smart_edge_custom.task_timeline.sync_task_todo_timeline",
+	},
 	"Quality Inspection": {
 		"validate": "smart_edge_custom.manufacturing.quality_control.validate_quality_inspection",
 	},
