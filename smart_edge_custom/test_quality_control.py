@@ -405,6 +405,54 @@ class TestQualityControl(unittest.TestCase):
 			qc.SmartEdgeQualityInspection.before_submit(allowed)
 		standard_before_submit.assert_called_once_with()
 
+	def test_board_qc_context_uses_current_plan_when_legacy_inspection_link_is_empty(self):
+		inspection = frappe._dict(
+			custom_source_production_job="SE-JOB-1",
+			custom_qc_plan_entry=None,
+		)
+		entry = frappe._dict(name="SE-PLAN-QC", operation="QC")
+		previous = frappe._dict(name="SE-PLAN-INPUT", operation="Extrusion", operation_row="ROW-1")
+		from smart_edge_custom.manufacturing import planning
+		from smart_edge_custom.manufacturing import roll_tracking
+		with patch.object(planning, "get_previous_mandatory_entry", return_value=previous) as get_previous, \
+			patch.object(roll_tracking, "get_rolls_for_qc_source", return_value=[]) as get_rolls, \
+			patch.object(qc.frappe, "get_doc", return_value=entry) as get_doc:
+			result = qc._qc_rolls_for_inspection(inspection, plan_entry=entry.name)
+
+		self.assertEqual(result, [])
+		get_doc.assert_called_once_with("SmartEdge Production Plan Entry", entry.name)
+		get_previous.assert_called_once_with(entry)
+		get_rolls.assert_called_once_with(
+			"SE-JOB-1", None, source_plan_entry=previous.name, operation_reference=previous.operation_row
+		)
+
+	def test_pending_inspection_resolves_roll_source_from_saved_predecessor(self):
+		qc_entry = frappe._dict(
+			name="SE-PLAN-QC", operation="QC After Extrusion", released_qty_meter=6581,
+			final_eb_bom_generator="FEBG-TEST",
+		)
+		previous = frappe._dict(name="SE-PLAN-EXT", operation="Extrusion", operation_row="ROUTE-EXT")
+		source_job = frappe._dict(
+			name="SE-JOB-EXT", plan_entry=previous.name, output_production_lot="LOT-EXT"
+		)
+		with patch.object(qc, "is_qc_entry", return_value=True), patch.object(
+			qc, "_source_details", return_value=(previous, source_job, source_job.output_production_lot, None)
+		), patch.object(qc, "_new_inspection", return_value="QC-1") as new_inspection, patch.object(
+			qc.frappe, "get_all", return_value=[]
+		), patch("smart_edge_custom.manufacturing.roll_tracking.get_rolls_for_qc_source", return_value=[
+			frappe._dict(current_meter_quantity=6581, qc_status="Pending")
+		]) as get_rolls:
+			result = qc.ensure_pending_inspection(qc_entry, source_job=source_job.name)
+
+		self.assertEqual(result, "QC-1")
+		get_rolls.assert_called_once_with(
+			source_job.name,
+			source_job.output_production_lot,
+			source_plan_entry=previous.name,
+			operation_reference=previous.operation_row,
+		)
+		new_inspection.assert_called_once_with(qc_entry, 6581, source_job=source_job.name)
+
 
 if __name__ == "__main__":
 	unittest.main()

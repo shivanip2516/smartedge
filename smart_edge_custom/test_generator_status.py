@@ -14,12 +14,26 @@ class TestGeneratorVisibleStatusContract(unittest.TestCase):
 		definition = json.loads(path.read_text())
 		field = next(row for row in definition["fields"] if row["fieldname"] == "status")
 		self.assertEqual(field["options"].splitlines(), list(GENERATOR_VISIBLE_STATUSES))
-		self.assertEqual(field["default"], "Material Planning Pending")
+		self.assertEqual(field["default"], "Draft")
+		self.assertEqual(
+			list(GENERATOR_VISIBLE_STATUSES),
+			[
+				"Draft",
+				"Material Pending",
+				"Material In Progress",
+				"Ready for Planning",
+				"Partially Planned",
+				"Planned",
+				"In Production",
+				"Completed",
+				"Cancelled",
+			],
+		)
 
 	def test_legacy_material_labels_map_to_visible_lifecycle_labels(self):
-		self.assertEqual(LEGACY_TO_VISIBLE_STATUS["Material Production In Progress"], "Material Production Pending")
+		self.assertEqual(LEGACY_TO_VISIBLE_STATUS["Material Production In Progress"], "Material In Progress")
 		self.assertEqual(LEGACY_TO_VISIBLE_STATUS["Production Completed"], "Completed")
-		self.assertEqual(LEGACY_TO_VISIBLE_STATUS["Planned"], "Fully Planned")
+		self.assertEqual(LEGACY_TO_VISIBLE_STATUS["Planned"], "Planned")
 
 
 if __name__ == "__main__":

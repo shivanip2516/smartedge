@@ -190,6 +190,18 @@ class TestFinalEBBOMGenerator(FrappeTestCase):
 		operations = [row[0] for row in build_eb_route(self.get_generator().as_dict())]
 		self.assertEqual(operations, ["Single Mould Extrusion", "QC After Extrusion", "Packing"])
 
+	def test_customized_operation_preview_survives_save_and_reload(self):
+		doc = self.get_generator(stock_posting_mode="Legacy Non-Stock")
+		self.assertEqual([row.operation for row in doc.operation_preview], [
+			"Single Mould Extrusion", "QC After Extrusion", "Packing",
+		])
+		doc.set("operation_preview", [doc.operation_preview[-1]])
+		doc.operation_preview_customized = 1
+		doc.save(ignore_permissions=True)
+		doc.reload()
+		self.assertEqual([row.operation for row in doc.operation_preview], ["Packing"])
+		self.assertEqual([row.sequence for row in doc.operation_preview], [1])
+
 	def test_weight_factor_uses_size_weight_master(self):
 		doc = self.get_generator()
 		doc.weight_factor = 99

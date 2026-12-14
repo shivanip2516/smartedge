@@ -13,8 +13,9 @@ from smart_edge_custom.manufacturing.material_receiving import (
 	_source_output_identity,
 	_receipt_destination_names,
 	_receipt_quantity,
+	_source_quantity,
 )
-from smart_edge_custom.manufacturing.barcode import production_barcode_receiving_enabled
+from smart_edge_custom.manufacturing.barcode import barcode_receiving_enabled_for_entry
 from smart_edge_custom.manufacturing.quantity import is_meter_uom, round_meter_quantity
 
 EPSILON = 0.000001
@@ -26,7 +27,7 @@ def barcode_downstream_entry(entry):
 	"""Return true only for a barcode-enabled operation with an incoming route handoff."""
 	if entry.get("plan_type") != "Final EB":
 		return False
-	if not production_barcode_receiving_enabled(entry.get("final_eb_bom_generator")):
+	if not barcode_receiving_enabled_for_entry(entry):
 		return False
 	if entry.get("released_from_plan_entry") or entry.get("released_from_production_job"):
 		return True
@@ -389,7 +390,7 @@ def mark_allocations_in_process(plan_entry, production_job):
 			frappe.db.set_value("SmartEdge Material Allocation", row.name, {"status": "In Process", "production_job": production_job}, update_modified=False)
 
 
-def mark_allocations_consumed(plan_entry, production_job, consumed_roll_ids=None):
+def mark_allocations_consumed(plan_entry, production_job, consumed_roll_ids=None, roll_outputs=None):
 	"""Finalize only the material used by a completed execution.
 
 	Packing can complete a whole-roll subset of one allocation set.  In that
@@ -398,10 +399,13 @@ def mark_allocations_consumed(plan_entry, production_job, consumed_roll_ids=None
 	Non-packing callers retain the historical all-rows behavior.
 	"""
 	selected = set(consumed_roll_ids or []) if consumed_roll_ids is not None else None
+	consumed_rolls = []
 	for row in _allocation_rows(plan_entry):
 		if row.status == "In Process" and (not row.production_job or row.production_job == production_job):
 			if selected is None or row.get("smart_edge_roll") in selected:
-				frappe.db.set_value("SmartEdge Material Allocation", row.name, "status", "Consumed", update_modified=False)
+				frappe.db.set_value("SmartEdge Material Allocation", row.name, {"status": "Consumed", "production_job": production_job}, update_modified=False)
+				if row.get("smart_edge_roll"):
+					consumed_rolls.append(row.smart_edge_roll)
 			else:
 				# The source roll is still physically available.  Do not leave a
 				# stale job reservation that blocks incremental Packing.
@@ -410,6 +414,28 @@ def mark_allocations_consumed(plan_entry, production_job, consumed_roll_ids=None
 					{"status": "Cancelled", "production_job": None},
 					update_modified=False,
 				)
+	# Existing Base Roll/WIP planning can reserve physical Rolls directly on the
+	# destination plan entry when barcode receiving is disabled. That path has
+	# no Material Allocation row, so the old condition skipped operation
+	# regrouping and subsequent roll-wise QC could not find the output. Let the
+	# existing regroup service resolve those direct reservations, while leaving
+	# Packing's dedicated whole-roll completion path unchanged.
+	direct_rolls = []
+	if not consumed_rolls:
+		planning_category = frappe.db.get_value(
+			"SmartEdge Production Plan Entry", plan_entry, "planning_category"
+		)
+		if str(planning_category or "").lower() != "packing":
+			direct_rolls = frappe.get_all(
+				ROLL,
+				filters={"reserved_for_plan_entry": plan_entry},
+				pluck="name",
+				limit_page_length=10000,
+			)
+	if consumed_rolls or direct_rolls:
+		from smart_edge_custom.manufacturing.grouped_roll import regroup_rolls_after_operation
+		regroup_rolls_after_operation(production_job, plan_entry, roll_outputs=roll_outputs)
+	return sorted(set(consumed_rolls))
 
 
 def release_unconsumed_allocations(plan_entry):

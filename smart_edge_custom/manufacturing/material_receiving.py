@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, now_datetime
 
-from smart_edge_custom.manufacturing.barcode import production_barcode_receiving_enabled
+from smart_edge_custom.manufacturing.barcode import barcode_receiving_enabled_for_entry, legacy_business_barcodes_for_document
 from smart_edge_custom.manufacturing.operator_access import require_plan_entry_access
 from smart_edge_custom.manufacturing.quantity import is_meter_uom, round_meter_quantity
 
@@ -86,10 +86,15 @@ def _destination(plan_entry):
 		frappe.throw(_("Barcode receiving requires a Final EB destination operation."))
 	if not entry.operation_row:
 		frappe.throw(_("Destination operation row identity is required for barcode receiving."))
-	if not production_barcode_receiving_enabled(entry.final_eb_bom_generator):
+	if not barcode_receiving_enabled_for_entry(entry):
 		frappe.throw(_("Barcode receiving is disabled for this production."))
 	require_plan_entry_access(entry, _("receive"))
 	return entry
+
+
+def _require_planned_destination(destination):
+	if not destination.get("planned_date"):
+		frappe.throw(_("Plan the operation before receiving material."), title=_("Operation Not Planned"))
 
 
 def _receipt_destination_names(destination):
@@ -195,6 +200,8 @@ def _source_fields(source):
 			"uom": frappe.db.get_value("Item", source.finished_item, "stock_uom"),
 			"source_batch": source.source_batch,
 			"qc_status": source.qc_status,
+			"current_roll_group": source.current_roll_group,
+			"roll_sequence": source.roll_sequence,
 		}
 	return {
 		"source_production_job": source.production_job,
@@ -214,6 +221,8 @@ def _source_fields(source):
 
 
 def _destination_is_valid(source, destination):
+	if isinstance(destination, str):
+		destination = _destination(destination)
 	source_plan = _source_plan(source)
 	if not source_plan or source_plan.final_eb_bom_generator != destination.final_eb_bom_generator:
 		return False
@@ -272,8 +281,16 @@ def _eligible_roll_candidates(destination, value=None, physical_only=False):
 	field = "physical_output_id" if physical_only else "business_barcode"
 	filters = {field: value} if value else {}
 	rows = []
-	for name in frappe.get_all(ROLL, filters=filters, pluck="name", limit_page_length=500):
+	names = frappe.get_all(ROLL, filters=filters, pluck="name", limit_page_length=500)
+	# Current production barcodes are exact-match indexed.  When an old label
+	# is scanned after conversion, derive the legacy alias from authoritative
+	# Roll fields without changing the stored receipt evidence.
+	if value and not physical_only:
+		names = list(dict.fromkeys(names + frappe.get_all(ROLL, pluck="name", limit_page_length=500)))
+	for name in names:
 		source = frappe.get_doc(ROLL, name)
+		if value and not physical_only and source.get("business_barcode") != value and value not in legacy_business_barcodes_for_document(source):
+			continue
 		if not _eligible(source, destination):
 			continue
 		payload = _source_fields(source)
@@ -298,8 +315,13 @@ def _eligible_candidates(destination, value=None, physical_only=False):
 	field = "physical_output_id" if physical_only else "business_barcode"
 	lot_filters = {field: value} if value else {}
 	rows = []
-	for name in frappe.get_all(LOT, filters=lot_filters, pluck="name", limit_page_length=500):
+	names = frappe.get_all(LOT, filters=lot_filters, pluck="name", limit_page_length=500)
+	if value and not physical_only:
+		names = list(dict.fromkeys(names + frappe.get_all(LOT, pluck="name", limit_page_length=500)))
+	for name in names:
 		source = frappe.get_doc(LOT, name)
+		if value and not physical_only and source.get("business_barcode") != value and value not in legacy_business_barcodes_for_document(source):
+			continue
 		if not _eligible(source, destination):
 			continue
 		payload = _source_fields(source)
@@ -331,13 +353,40 @@ def _candidate_with_balance(candidate, destination):
 			"operation_output_identity": candidate["operation_output_identity"],
 			"receipt_status": "Received",
 		},
-		fields=["name", "unique_physical_identity"],
+		fields=["name", "unique_physical_identity", "received_quantity", "received_datetime", "received_by"],
 		order_by="creation asc",
 		limit_page_length=500,
 	)
 	candidate["received_quantity"] = received
 	candidate["material_receipt_ids"] = [row.name for row in receipts]
 	candidate["received_physical_identities"] = list(dict.fromkeys(row.unique_physical_identity for row in receipts if row.unique_physical_identity))
+	candidate["receipt_details"] = [
+		{
+			"receipt": row.name,
+			"received_quantity": flt(row.received_quantity),
+			"received_date": row.received_datetime,
+			"received_by": row.received_by,
+		}
+		for row in receipts
+	]
+	allocation_rows = frappe.get_all(
+		"SmartEdge Material Allocation",
+		filters={
+			"destination_plan_entry": destination.name,
+			"operation_output_identity": candidate["operation_output_identity"],
+		},
+		fields=["quantity", "status"],
+		limit_page_length=500,
+	)
+	candidate["allocated_quantity"] = sum(
+		flt(row.quantity) for row in allocation_rows if row.status in ("Planned", "Scheduled", "In Process")
+	)
+	candidate["consumed_quantity"] = sum(
+		flt(row.quantity) for row in allocation_rows if row.status == "Consumed"
+	)
+	candidate["available_for_planning"] = max(
+		received - candidate["allocated_quantity"] - candidate["consumed_quantity"], 0
+	)
 	candidate["pending_quantity"] = max(flt(candidate["available_source_quantity"]) - received, 0)
 	if candidate.get("doctype") == ROLL:
 		roll_state = frappe.db.get_value(ROLL, candidate["name"], ["process_status", "packing_status"], as_dict=True) or {}
@@ -356,10 +405,217 @@ def _candidate_with_balance(candidate, destination):
 @frappe.whitelist()
 def scan_business_barcode(destination_plan_entry, business_barcode):
 	destination = _destination(destination_plan_entry)
+	_require_planned_destination(destination)
 	candidates = [_candidate_with_balance(row, destination) for row in _load_candidates(business_barcode, destination)]
 	if not candidates:
 		frappe.throw(_("No eligible output matches this business barcode."))
 	return {"ambiguous": len(candidates) > 1, "candidates": candidates}
+
+
+def _summarize_roll_groups(rows):
+	"""Summarize eligible physical Rolls without changing their identities."""
+	groups = {}
+	for row in rows:
+		if row.get("doctype") != ROLL or not row.get("current_roll_group"):
+			continue
+		group_name = row.get("current_roll_group")
+		group = groups.setdefault(group_name, {
+			"roll_group": group_name,
+			"business_barcode": row.get("business_barcode"),
+			"roll_length": round_meter_quantity(row.get("source_quantity")),
+			"expected_rolls": 0,
+			"received_rolls": 0,
+			"pending_rolls": 0,
+			"expected_meter": 0,
+			"received_meter": 0,
+			"pending_meter": 0,
+			"allocated_meter": 0,
+			"available_for_planning_meter": 0,
+			"receipt_details": [],
+			"candidates": [],
+		})
+		group["expected_rolls"] += 1
+		if flt(row.get("pending_quantity")) > 0.000001 and not row.get("is_packed"):
+			group["pending_rolls"] += 1
+			group["candidates"].append(row)
+		if flt(row.get("received_quantity")) > 0.000001:
+			group["received_rolls"] += 1
+		group["expected_meter"] += flt(row.get("source_quantity"))
+		group["pending_meter"] += flt(row.get("pending_quantity"))
+		group["received_meter"] += flt(row.get("received_quantity"))
+		group["allocated_meter"] += flt(row.get("allocated_quantity"))
+		group["available_for_planning_meter"] += flt(row.get("available_for_planning"))
+		for receipt in row.get("receipt_details") or []:
+			if receipt.get("receipt") and receipt["receipt"] not in {item.get("receipt") for item in group["receipt_details"]}:
+				group["receipt_details"].append(receipt)
+	return list(groups.values())
+
+
+def _group_receiving_candidates(destination, business_barcode):
+	"""Resolve a business barcode into eligible, pending physical Roll groups."""
+	rows = [_candidate_with_balance(row, destination) for row in _load_candidates(business_barcode, destination)]
+	return [group for group in _summarize_roll_groups(rows) if group["pending_rolls"] > 0]
+
+
+def _barcode_source_documents(business_barcode):
+	"""Find source outputs by barcode without applying destination eligibility."""
+	value = str(business_barcode or "").strip()
+	if not value:
+		return []
+	documents = []
+	for doctype in (ROLL, LOT):
+		names = frappe.get_all(doctype, filters={"business_barcode": value}, pluck="name", limit_page_length=500)
+		if not names:
+			# Preserve compatibility with labels generated before barcode conversion.
+			for name in frappe.get_all(doctype, pluck="name", limit_page_length=5000):
+				document = frappe.get_doc(doctype, name)
+				if value in legacy_business_barcodes_for_document(document):
+					names.append(name)
+		documents.extend((doctype, name) for name in names)
+	return documents
+
+
+@frappe.whitelist()
+def scan_group_business_barcode(destination_plan_entry, business_barcode):
+	"""Return group-level receiving choices without creating a receipt."""
+	destination = _destination(destination_plan_entry)
+	_require_planned_destination(destination)
+	groups = _group_receiving_candidates(destination, business_barcode)
+	if groups:
+		return {
+			"business_barcode": str(business_barcode or "").strip(),
+			"groups": [{key: value for key, value in group.items() if key != "candidates"} for group in groups],
+			"ambiguous": len(groups) > 1,
+		}
+
+	matched_documents = _barcode_source_documents(business_barcode)
+	if not matched_documents:
+		frappe.throw(_("Invalid Barcode."), title=_("Invalid Barcode"))
+
+	eligible_rows = [_candidate_with_balance(row, destination) for row in _load_candidates(business_barcode, destination)]
+	if eligible_rows and all(
+		flt(row.get("pending_quantity")) <= 0.000001 or row.get("is_packed") for row in eligible_rows
+	):
+		frappe.throw(
+			_("All rolls against this barcode have already been received."),
+			title=_("Already Received"),
+		)
+	frappe.throw(
+		_("This barcode is not applicable to the current operation."),
+		title=_("Barcode Not Applicable"),
+	)
+
+
+@frappe.whitelist()
+def confirm_group_material_receipt(destination_plan_entry, business_barcode, roll_count, roll_group=None, idempotency_key=None):
+	"""Receive a deterministic batch of physical Rolls from one Roll Group atomically."""
+	destination = _destination(destination_plan_entry)
+	_require_planned_destination(destination)
+	try:
+		count = int(str(roll_count).strip())
+	except (TypeError, ValueError):
+		frappe.throw(_("Number of Rolls to Receive must be a positive whole number."))
+	if count <= 0:
+		frappe.throw(_("Number of Rolls to Receive must be a positive whole number."))
+	barcode = str(business_barcode or "").strip()
+	if not barcode:
+		frappe.throw(_("A business barcode is required."))
+	base_key = str(idempotency_key or f"bulk-receipt-{destination.name}-{roll_group or 'auto'}-{barcode}-{count}")
+	if idempotency_key:
+		existing_count = frappe.db.count("SmartEdge Material Receipt", {"idempotency_key": ["like", f"{base_key}-%"]})
+		if existing_count >= count:
+			return {"idempotent": True, "received_rolls": existing_count}
+
+	# Lock the destination and all matching Roll rows before recalculating balances.
+	frappe.db.sql("select name from `tabSmartEdge Production Plan Entry` where name=%s for update", destination.name)
+	frappe.db.sql("select name from `tabSmartEdge Roll` where business_barcode=%s for update", barcode)
+	groups = _group_receiving_candidates(destination, barcode)
+	if roll_group:
+		groups = [group for group in groups if group["roll_group"] == roll_group]
+	if len(groups) != 1:
+		frappe.throw(_("Select one compatible Roll Group before receiving this barcode."))
+	group = groups[0]
+	if count > group["pending_rolls"]:
+		frappe.throw(_("Only {0} eligible Rolls remain in {1}.").format(group["pending_rolls"], group["roll_group"]))
+
+	selected = sorted(
+		group["candidates"],
+		key=lambda row: (cint(row.get("roll_sequence")) if row.get("roll_sequence") is not None else 10**9, row["name"]),
+	)[:count]
+	if len(selected) != count:
+		frappe.throw(_("The requested Roll quantity is no longer available. Refresh and try again."))
+
+	base_key = str(idempotency_key or f"bulk-receipt-{destination.name}-{group['roll_group']}-{barcode}-{count}")
+	created = []
+	for index, row in enumerate(selected, start=1):
+		physical = row["unique_physical_identity"]
+		child_key = f"{base_key}-{physical}"
+		existing = frappe.db.get_value("SmartEdge Material Receipt", {"idempotency_key": child_key}, "name")
+		if existing:
+			created.append(existing)
+			continue
+		confirm_receipt({
+			"destination_plan_entry": destination.name,
+			"business_barcode": barcode,
+			"unique_physical_identity": physical,
+			"operation_output_identity": row["operation_output_identity"],
+			"received_quantity": row["pending_quantity"],
+			"idempotency_key": child_key,
+		})
+		created.append(child_key)
+	return {"idempotent": False, "roll_group": group["roll_group"], "received_rolls": len(created), "receipt_keys": created}
+
+
+@frappe.whitelist()
+def confirm_group_material_receipts(destination_plan_entry, selections, idempotency_key=None):
+	"""Confirm several selected Roll Groups in one transaction.
+
+	The existing single-group service remains the authoritative validator.  This
+	wrapper locks the destination and rolls the complete multi-group request
+	back if any selected group fails, preventing partial receipt commits.
+	"""
+	destination = _destination(destination_plan_entry)
+	_require_planned_destination(destination)
+	if isinstance(selections, str):
+		try:
+			selections = json.loads(selections)
+		except (TypeError, ValueError):
+			frappe.throw(_("Receiving selections must be valid JSON."))
+	if not isinstance(selections, list) or not selections:
+		frappe.throw(_("Select at least one Roll Group before receiving."))
+
+	seen_groups = set()
+	for selection in selections:
+		if not isinstance(selection, dict):
+			frappe.throw(_("Each receiving selection must be an object."))
+		group_name = str(selection.get("roll_group") or "").strip()
+		if not group_name or group_name in seen_groups:
+			frappe.throw(_("Each Roll Group may be selected only once."))
+		seen_groups.add(group_name)
+
+	savepoint = "multi_group_receipt_" + frappe.generate_hash(length=10)
+	frappe.db.savepoint(savepoint)
+	created = []
+	try:
+		for selection in selections:
+			result = confirm_group_material_receipt(
+				destination_plan_entry=destination_plan_entry,
+				business_barcode=selection.get("business_barcode"),
+				roll_count=selection.get("roll_count"),
+				roll_group=selection.get("roll_group"),
+				idempotency_key=f"{idempotency_key or 'multi-group-receipt'}-{selection['roll_group']}",
+			)
+			created.append(result)
+	except Exception:
+		frappe.db.rollback(save_point=savepoint)
+		raise
+	else:
+		frappe.db.release_savepoint(savepoint)
+	return {
+		"idempotent": all(result.get("idempotent") for result in created),
+		"groups": created,
+		"received_rolls": sum(cint(result.get("received_rolls")) for result in created),
+	}
 
 
 def _route_source_plan_entries(destination):
@@ -378,6 +634,7 @@ def _route_source_plan_entries(destination):
 @frappe.whitelist()
 def scan_physical_barcode(destination_plan_entry, physical_barcode):
 	destination = _destination(destination_plan_entry)
+	_require_planned_destination(destination)
 	candidates = [_candidate_with_balance(row, destination) for row in _load_candidates(physical_barcode, destination, physical_only=True)]
 	if not candidates:
 		frappe.throw(_("No eligible physical output matches this barcode."))
@@ -446,6 +703,12 @@ def get_receiving_context(destination_plan_entry):
 	return {
 		"destination_plan_entry": destination.name,
 		"candidates": rows,
+		"groups": [{key: value for key, value in group.items() if key != "candidates"} for group in _summarize_roll_groups(rows)],
+		"received_groups": [
+			{key: value for key, value in group.items() if key != "candidates"}
+			for group in _summarize_roll_groups(rows)
+			if flt(group.get("received_rolls")) > 0
+		],
 		"received_quantity": sum(flt(row["received_quantity"]) for row in rows),
 		"pending_quantity": sum(flt(row["pending_quantity"]) for row in rows),
 	}
@@ -511,6 +774,7 @@ def get_receipt_history(destination_plan_entry, limit=100):
 def confirm_receipt(values):
 	values = _as_dict(values)
 	destination = _destination(values.get("destination_plan_entry"))
+	_require_planned_destination(destination)
 	if values.get("workstation") and values.get("workstation") != destination.workstation:
 		frappe.throw(_("The receiving workstation does not match the saved destination workstation."))
 	physical_id = values.get("unique_physical_identity") or values.get("physical_output_id")
@@ -593,6 +857,21 @@ def confirm_receipt(values):
 		})
 		receipt.insert(ignore_permissions=True)
 		_synchronize_roll_receipt(candidate, destination, receipt)
+		# A planned barcode-enabled operation receives material before execution.
+		# Reserve exactly this receipt for the destination so Start can retain its
+		# existing scheduled-allocation validation.  This remains inside the same
+		# savepoint, so a failed allocation rolls back the receipt as well.
+		from smart_edge_custom.manufacturing.material_allocation import (
+			allocate_received_material,
+			mark_allocations_scheduled,
+		)
+		allocate_received_material(
+			destination,
+			quantity=quantity,
+			material_receipt_ids=[receipt.name],
+			idempotency_key=f"receipt-allocation-{receipt.name}",
+		)
+		mark_allocations_scheduled(destination.name)
 	except Exception:
 		frappe.db.rollback(save_point=savepoint)
 		raise

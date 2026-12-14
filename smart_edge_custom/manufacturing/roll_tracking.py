@@ -57,6 +57,11 @@ def _append_history(doc, event_type, previous_status, new_status, previous_qty, 
 def _save_roll(doc):
 	doc.flags.smartedge_roll_internal = True
 	doc.save(ignore_permissions=True)
+	group_name = doc.get("current_roll_group") if hasattr(doc, "get") else None
+	if group_name:
+		from smart_edge_custom.manufacturing.grouped_roll import grouped_roll_master_enabled, reconcile_group
+		if grouped_roll_master_enabled():
+			reconcile_group(group_name)
 
 
 def _refresh_roll_output_identity(doc, operation_output_identity):
@@ -71,14 +76,13 @@ def _refresh_roll_output_identity(doc, operation_output_identity):
 	# status/lifecycle behavior of those doubles without weakening real records.
 	if not getattr(doc, "finished_item", None) or not getattr(doc, "current_meter_quantity", None):
 		return previous
-	assign_output_identity(
-		doc,
-		item_code=doc.finished_item,
-		quantity=doc.current_meter_quantity,
-		uom="Meter",
-		operation_output_identity=operation_output_identity,
-		precision=0,
-	)
+	barcode_args = {}
+	if getattr(doc, "source_production_job", None):
+		job = frappe.db.get_value("SmartEdge Production Job", doc.source_production_job, ["final_eb_bom_generator"], as_dict=True)
+		if job and job.final_eb_bom_generator:
+			barcode_args = {"production_reference": job.final_eb_bom_generator}
+	assign_output_identity(doc, item_code=doc.finished_item, quantity=doc.current_meter_quantity, uom="Meter",
+		operation_output_identity=operation_output_identity, precision=0, **barcode_args)
 	return previous
 
 
@@ -168,6 +172,7 @@ def create_rolls_for_extrusion(job, entry, roll_rows):
 			uom="Meter",
 			operation_output_identity=f"{job.name}:{entry.get('operation_row') or entry.name}:ROLL:{sequence}",
 			precision=0,
+			production_reference=entry.final_eb_bom_generator,
 		)
 		doc.qc_status = "Pending"
 		doc.process_status = "Available for QC"
@@ -181,6 +186,11 @@ def create_rolls_for_extrusion(job, entry, roll_rows):
 		destination = frappe.db.get_value(ROLL, name, "destination_warehouse")
 		if destination:
 			transfer_roll_to_warehouse(name, destination)
+	# The grouped layer is an opt-in projection over the successfully-created
+	# physical Rolls.  It runs inside the completion transaction and creates no
+	# stock, Batch, barcode, or WIP records.
+	from smart_edge_custom.manufacturing.grouped_roll import sync_groups_for_rolls
+	sync_groups_for_rolls(created)
 	return created
 
 
@@ -293,23 +303,66 @@ def get_rolls_for_job(production_job, eligible_only=False):
 	return frappe.get_all(ROLL, filters=filters, fields="*", order_by="roll_sequence asc")
 
 
-def get_rolls_for_qc_source(source_production_job=None, source_production_lot=None):
-	"""Resolve rolls from the QC source job, with a production-lot fallback.
+def get_rolls_for_qc_source(source_production_job=None, source_production_lot=None, source_plan_entry=None, operation_reference=None):
+	"""Resolve the physical rolls released by the QC predecessor.
 
-	QC inspections normally carry the completed Extrusion job.  Older or
-	intermediate QC activation paths may retain only the source Production Lot;
-	the lot fallback keeps the lookup tied to the physical output without
-	loosening the roll-level decision validation.
+	Prefer the current reservation/route link, then the production lot. The
+	operation-history fallback is intentionally narrow and is used for legacy
+	downstream jobs whose current reservation fields were not populated. Do not
+	fall back to every roll from a source job when a downstream scope was
+	provided; that would make unrelated physical rolls appear in QC.
 	"""
-	rows = get_rolls_for_job(source_production_job) if source_production_job else []
-	if not rows and source_production_lot:
-		rows = frappe.get_all(
-			ROLL,
-			filters={"source_production_lot": source_production_lot},
-			fields="*",
-			order_by="roll_sequence asc",
-		)
-	return rows
+	queries = []
+	downstream_scope = bool(source_plan_entry or operation_reference or source_production_lot)
+	if source_production_job:
+		# Continuation operations may retain the original Roll source job while
+		# an active reservation identifies the current operation job.
+		queries.append({"reserved_for_production_job": source_production_job})
+	if source_plan_entry:
+		queries.append({"current_route_operation_reference": source_plan_entry})
+	if operation_reference and operation_reference != source_plan_entry:
+		queries.append({"current_route_operation_reference": operation_reference})
+	if source_production_lot:
+		queries.append({"source_production_lot": source_production_lot})
+	if source_production_job and not downstream_scope:
+		queries.append({"source_production_job": source_production_job})
+	for filters in queries:
+		rows = []
+		seen = set()
+		for row in frappe.get_all(ROLL, filters=filters, fields="*", order_by="roll_sequence asc"):
+			if row.name not in seen:
+				seen.add(row.name)
+				rows.append(row)
+		if rows:
+			return rows
+
+	# Historical downstream jobs may have the physical-roll relationship only
+	# in operation_history. Limit candidates to the predecessor's input/output
+	# lots, then require a matching operation history row before returning them.
+	if source_production_job:
+		job_lots = frappe.db.get_value(
+			"SmartEdge Production Job", source_production_job,
+			["input_production_lot", "output_production_lot"], as_dict=True,
+		) or frappe._dict()
+		candidate_lots = [lot for lot in (job_lots.input_production_lot, job_lots.output_production_lot) if lot]
+		candidates = []
+		seen = set()
+		for lot in candidate_lots:
+			for row in frappe.get_all(ROLL, filters={"source_production_lot": lot}, fields="*", order_by="roll_sequence asc"):
+				if row.name in seen:
+					continue
+				seen.add(row.name)
+				roll = frappe.get_doc(ROLL, row.name)
+				for history in roll.get("operation_history") or []:
+					if history.get("operation_job") != source_production_job:
+						continue
+					if source_plan_entry and history.get("operation_plan_entry") not in (source_plan_entry, operation_reference):
+						continue
+					candidates.append(row)
+					break
+		if candidates:
+			return candidates
+	return []
 
 
 @frappe.whitelist()
@@ -535,7 +588,7 @@ def mark_rolls_packed_for_job(production_job, selected_roll_ids=None):
 			doc.packing_status = "Available"
 			doc.reserved_for_plan_entry = None
 			doc.reserved_for_production_job = None
-			_append_history(doc, "Released after Partial Packing", previous, doc.process_status, doc.current_meter_quantity, doc.current_meter_quantity, operation_job=production_job)
+			_append_history(doc, "Released", previous, doc.process_status, doc.current_meter_quantity, doc.current_meter_quantity, operation_job=production_job, remarks="Partial packing released the unselected roll for a later packing completion.")
 		_save_roll(doc)
 
 

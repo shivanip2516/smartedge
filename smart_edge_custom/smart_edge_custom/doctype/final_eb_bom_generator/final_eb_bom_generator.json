@@ -6,112 +6,174 @@
  "engine": "InnoDB",
  "field_order": [
   "product_materials_tab",
-  "finished_product_section",
+  "production_configuration_section",
+  "base_roll_production_method",
+  "general_information_section",
+  "general_information_row_1",
   "naming_series",
+  "general_information_row_2",
   "company",
+  "general_col_2",
+  "priority",
+  "general_col_3",
+  "final_stock_posted_qty",
+  "final_manufacturing_stock_entry",
+  "stock_posting_mode",
+  "status",
+  "production_status",
+  "barcode_receiving_mode",
+  "sales_order_row",
   "sales_order",
+  "sales_order_col_2",
   "sales_order_item",
+  "sales_order_col_3",
   "customer",
   "required_delivery_date",
-  "sales_order_references",
-  "finished_item",
-  "finished_bom",
-  "finished_item_name",
-  "custom_size",
-  "production_quantity",
-  "required_production_quantity",
-  "priority",
-  "weight_per_meter_kg",
-  "fp_col_2",
-  "status",
-  "stock_posting_mode",
-  "barcode_receiving_mode",
-  "production_status",
-  "final_manufacturing_stock_entry",
-  "final_stock_posted_qty",
-  "custom_product_type_design_category",
-  "custom_base_colour",
-  "thickness_mm",
-  "weight_factor",
-  "total_eb_weight_kg",
   "fp_col_3",
-  "stock_uom",
+  "sales_order_references",
+  "sales_order_row_2",
+  "finished_product_classification_row",
+  "finished_item",
+  "finished_product_identity_col_2",
+  "finished_item_name",
+  "finished_bom",
+  "finished_product_identity_row",
+  "custom_product_category",
+  "fp_col_2",
+  "custom_product_type_design_category",
+  "finished_product_classification_col_3",
   "custom_type_finish",
-  "custom_customer_order_code",
+  "finished_product_dimensions_row",
+  "custom_size",
+  "finished_product_dimensions_col_2",
+  "thickness_mm",
+  "finished_product_dimensions_col_3",
   "width_mm",
+  "finished_product_additional_row",
+  "custom_base_colour",
+  "finished_product_additional_col_2",
+  "stock_uom",
+  "finished_product_additional_col_3",
+  "item_group",
+  "finished_product_reference_row",
+  "custom_type_short_code",
+  "finished_product_reference_col_2",
+  "custom_customer_order_code",
+  "multi_product_section",
+  "multi_product_items",
+  "multi_product_parent",
+  "multi_product_product_row",
+  "production_quantity_row_2",
+  "weight_factor",
+  "production_weight_col_2",
   "weight_per_meter_gm",
+  "production_weight_col_3",
+  "weight_per_meter_kg",
+  "production_quantity_row_1",
+  "production_quantity",
+  "production_quantity_col_2",
+  "required_production_quantity",
+  "production_quantity_col_3",
+  "total_eb_weight_kg",
   "prepared_components_section",
+  "prepared_components_row_1",
   "compound_item",
-  "compound_consumption_batches",
-  "source_warehouse",
   "components_col_2",
   "base_colour_item",
-  "shade_consumption_batches",
-  "material_weight_difference_kg_per_meter",
   "components_col_3",
+  "source_warehouse",
+  "prepared_components_row_2",
+  "compound_consumption_batches",
+  "prepared_consumption_col_2",
+  "shade_consumption_batches",
+  "prepared_consumption_col_3",
+  "material_weight_difference_kg_per_meter",
+  "prepared_components_row_3",
   "material_weight_status",
+  "prepared_components_col_3_row_3",
   "allow_weight_mismatch",
-  "selected_material_batches_section",
-  "compound_batch_allocations",
-  "shade_batch_allocations",
-  "material_production_section",
-  "material_readiness_status",
-  "compound_production_status",
-  "compound_production_plan",
-  "compound_work_order",
-  "compound_planned_batches",
-  "compound_completed_batches",
-  "material_production_col_2",
-  "base_colour_production_status",
-  "base_colour_production_plan",
-  "base_colour_work_order",
-  "base_colour_planned_batches",
-  "base_colour_completed_batches",
   "legacy_consumption_section",
   "compound_consumption_per_meter",
   "compound_total_required",
   "shade_consumption_per_meter",
   "shade_total_required",
+  "base_roll_stock_section",
+  "base_roll_stock_availability",
+  "base_roll_selection",
+  "selected_material_batches_section",
+  "compound_batch_allocation_section",
+  "compound_batch_allocations",
+  "shade_batch_allocation_section",
+  "shade_batch_allocations",
+  "material_production_section",
+  "material_status_row",
+  "material_readiness_status",
+  "material_production_col_2",
+  "compound_production_status",
+  "material_production_col_3",
+  "base_colour_production_status",
+  "material_production_details_section",
+  "compound_production_plan",
+  "compound_work_order",
+  "compound_planned_batches",
+  "compound_completed_batches",
+  "material_production_details_col_2",
+  "base_colour_production_plan",
+  "base_colour_work_order",
+  "base_colour_planned_batches",
+  "base_colour_completed_batches",
   "material_preview_section",
   "material_preview",
+  "additional_costs_section",
+  "additional_costs",
   "process_route_tab",
   "process_configuration_section",
+  "process_row_1",
   "printing_type",
-  "slitting_requirement",
   "process_col_2",
   "printing_route",
-  "selected_route",
   "process_col_3",
   "extrusion_type",
-  "warnings",
+  "process_row_2",
+  "slitting_requirement",
+  "process_col_2_row_2",
+  "selected_route",
+  "route_summary_html",
   "operations_section",
   "operation_preview",
+  "multi_product_route_preview",
+  "operation_preview_customized",
+  "warnings",
   "production_summary_tab",
   "summary_section",
-  "item_group",
-  "custom_product_category",
-  "custom_type_short_code",
-  "summary_col_2",
+  "multi_product_production_summary",
+  "summary_row_1",
   "compound_available_qty",
-  "shade_available_qty",
-  "route_summary_html",
-  "summary_col_3",
+  "summary_col_2",
   "compound_shortage_qty",
+  "summary_col_3",
+  "shade_available_qty",
+  "summary_row_2",
   "shade_shortage_qty",
   "costing_tab",
   "costing_summary_section",
+  "costing_row_1",
   "material_cost",
-  "operation_cost",
-  "cost_per_meter",
   "cost_col_2",
-  "compound_cost",
-  "labour_cost",
-  "total_production_cost",
+  "operation_cost",
   "cost_col_3",
+  "cost_per_meter",
+  "costing_row_2",
+  "compound_cost",
+  "costing_col_2_row_2",
   "shade_cost",
+  "costing_col_3_row_2",
+  "labour_cost",
+  "costing_row_3",
   "additional_consumable_cost",
-  "additional_costs_section",
-  "additional_costs"
+  "costing_col_2_row_3",
+  "total_production_cost",
+  "connections_tab"
  ],
  "fields": [
   {
@@ -123,12 +185,13 @@
    "reqd": 1
   },
   {
-   "default": "Material Planning Pending",
+   "default": "Draft",
    "fieldname": "status",
    "fieldtype": "Select",
+   "hidden": 1,
    "in_list_view": 1,
    "label": "Status",
-   "options": "Material Planning Pending\nMaterial Planning Completed\nMaterial Production Pending\nMaterial Ready\nProduction Planning Pending\nPartially Planned\nFully Planned\nIn Production\nCompleted",
+   "options": "Draft\nMaterial Pending\nMaterial In Progress\nReady for Planning\nPartially Planned\nPlanned\nIn Production\nCompleted\nCancelled",
    "read_only": 1
   },
   {
@@ -143,17 +206,17 @@
    "default": "Physical WIP",
    "fieldname": "stock_posting_mode",
    "fieldtype": "Select",
+   "hidden": 1,
    "label": "Stock Posting Mode",
    "options": "Legacy Non-Stock\nPhysical WIP",
    "reqd": 1
   },
   {
-   "default": "Disabled",
    "fieldname": "barcode_receiving_mode",
    "fieldtype": "Select",
+   "hidden": 1,
    "label": "Barcode Receiving Mode",
-   "options": "Disabled\nEnabled",
-   "description": "Enable for barcode-controlled downstream receiving at QC, Packing, and other applicable operations. This choice is locked after production planning release."
+   "options": "Disabled\nEnabled"
   },
   {
    "fieldname": "final_manufacturing_stock_entry",
@@ -218,7 +281,34 @@
    "in_standard_filter": 1,
    "label": "Finished Product Item",
    "options": "Item",
-   "reqd": 1
+   "mandatory_depends_on": "eval:doc.base_roll_production_method != 'Utilize Multiple Base Rolls from Stock'"
+  },
+  {
+   "depends_on": "eval:doc.base_roll_production_method == 'Utilize Multiple Base Rolls from Stock'",
+   "fieldname": "multi_product_section",
+   "fieldtype": "Section Break"
+  },
+  {
+   "depends_on": "eval:doc.base_roll_production_method == 'Utilize Multiple Base Rolls from Stock'",
+   "fieldname": "multi_product_items",
+   "fieldtype": "Table",
+   "label": "Finished Products",
+   "options": "Final EB BOM Product"
+  },
+  {
+   "fieldname": "multi_product_parent",
+   "fieldtype": "Link",
+   "hidden": 1,
+   "label": "Multi-Product Parent",
+   "options": "Final EB BOM Generator",
+   "read_only": 1
+  },
+  {
+   "fieldname": "multi_product_product_row",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Multi-Product Row Identity",
+   "read_only": 1
   },
   {
    "fetch_from": "finished_item.item_name",
@@ -242,7 +332,7 @@
    "non_negative": 1,
 	   "precision": "0",
    "read_only": 1,
-   "reqd": 1
+   "mandatory_depends_on": "eval:doc.base_roll_production_method != 'Utilize Multiple Base Rolls from Stock'"
   },
   {
    "default": "0",
@@ -338,7 +428,7 @@
    "label": "Weight Factor",
    "precision": "4",
    "read_only": 1,
-   "reqd": 1
+   "mandatory_depends_on": "eval:doc.base_roll_production_method != 'Utilize Multiple Base Rolls from Stock'"
   },
   {
    "fieldname": "weight_per_meter_gm",
@@ -367,7 +457,7 @@
    "label": "Compound Item",
    "options": "Item",
    "read_only": 0,
-   "mandatory_depends_on": "eval:!doc.sales_order"
+   "mandatory_depends_on": "eval:!doc.sales_order && doc.base_roll_production_method != 'Utilize Existing Base Roll Stock'"
   },
   {
    "fieldname": "compound_consumption_per_meter",
@@ -422,6 +512,33 @@
    "mandatory_depends_on": "eval:!doc.sales_order"
   },
   {
+   "fieldname": "base_roll_stock_section",
+   "fieldtype": "Section Break",
+   "label": "Base Roll Stock Availability"
+  },
+  {
+   "fieldname": "base_roll_stock_availability",
+   "fieldtype": "HTML",
+   "label": "Base Roll Stock Availability",
+   "read_only": 1
+  },
+  {
+   "default": "Plan Fresh Production",
+   "description": "Choose whether to manufacture fresh Base Rolls or utilize eligible existing stock.",
+   "fieldname": "base_roll_production_method",
+   "fieldtype": "Select",
+   "label": "Base Roll Production Method",
+   "options": "Utilize Existing Base Roll Stock\nUtilize Multiple Base Rolls from Stock\nPlan Fresh Production",
+   "read_only": 0
+  },
+  {
+   "fieldname": "base_roll_selection",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Selected Base Roll Requirements",
+   "read_only": 1
+  },
+  {
    "fieldname": "shade_consumption_per_meter",
    "fieldtype": "Float",
    "hidden": 1,
@@ -449,6 +566,16 @@
    "label": "Selected Material Batches"
   },
   {
+   "fieldname": "compound_batch_allocation_section",
+   "fieldtype": "Section Break",
+   "label": "Compound Batch Allocation"
+  },
+  {
+   "fieldname": "shade_batch_allocation_section",
+   "fieldtype": "Section Break",
+   "label": "Shade Batch Allocation"
+  },
+  {
    "fieldname": "material_production_section",
    "fieldtype": "Section Break",
    "label": "Required Material Production"
@@ -465,7 +592,7 @@
    "fieldname": "compound_production_status",
    "fieldtype": "Select",
    "label": "Compound Production Status",
-   "options": "Shortage\nPlanned\nIn Progress\nPaused\nPartially Completed\nStock Available",
+   "options": "Not Required\nShortage\nPlanned\nIn Progress\nPaused\nPartially Completed\nStock Available",
    "read_only": 1
   },
   {
@@ -502,7 +629,7 @@
    "fieldname": "base_colour_production_status",
    "fieldtype": "Select",
    "label": "Base Colour Production Status",
-   "options": "Shortage\nPlanned\nIn Progress\nPaused\nPartially Completed\nStock Available",
+   "options": "Not Required\nShortage\nPlanned\nIn Progress\nPaused\nPartially Completed\nStock Available",
    "read_only": 1
   },
   {
@@ -581,7 +708,7 @@
   {
    "fieldname": "process_configuration_section",
    "fieldtype": "Section Break",
-   "label": "Process Configuration"
+   "label": "Route Configuration"
   },
   {
    "fieldname": "printing_type",
@@ -600,7 +727,7 @@
    "fieldtype": "Select",
    "label": "Extrusion Type",
    "options": "\nSingle Mould Extrusion\nWide Sheet Extrusion",
-   "reqd": 1
+   "mandatory_depends_on": "eval:doc.base_roll_production_method != 'Utilize Multiple Base Rolls from Stock'"
   },
   {
    "fieldname": "slitting_requirement",
@@ -645,15 +772,36 @@
    "read_only": 1
   },
   {
+   "fieldname": "connections_tab",
+   "fieldtype": "Tab Break",
+   "label": "Connections",
+   "show_dashboard": 1
+  },
+  {
    "fieldname": "operations_section",
    "fieldtype": "Section Break",
-   "label": "Operation Preview"
+   "label": "Operation Sequence"
   },
   {
    "fieldname": "operation_preview",
    "fieldtype": "Table",
    "label": "Operation Preview",
    "options": "Final EB BOM Operation"
+  },
+  {
+   "depends_on": "eval:doc.base_roll_production_method == 'Utilize Multiple Base Rolls from Stock'",
+   "fieldname": "multi_product_route_preview",
+   "fieldtype": "HTML",
+   "label": "Product-wise Process Routes",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "operation_preview_customized",
+   "fieldtype": "Check",
+   "hidden": 1,
+   "label": "Operation Preview Customized",
+   "read_only": 1
   },
   {
    "fieldname": "compound_cost",
@@ -730,9 +878,203 @@
    "label": "Costing"
   },
   {
-   "fieldname": "finished_product_section",
+   "fieldname": "production_configuration_section",
    "fieldtype": "Section Break",
-   "label": "Finished Product"
+   "label": "Production Configuration"
+  },
+  {
+   "fieldname": "general_information_section",
+   "fieldtype": "Section Break",
+   "label": "General Information"
+  },
+  {
+   "fieldname": "general_col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "general_col_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "general_information_row_1",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "general_information_row_2",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "sales_order_row",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "sales_order_col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "sales_order_col_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "sales_order_row_2",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "finished_product_identity_row",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "finished_product_classification_row",
+   "fieldtype": "Section Break",
+   "label": "Product Classification"
+  },
+  {
+   "fieldname": "finished_product_classification_col_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "finished_product_dimensions_row",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "finished_product_dimensions_col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "finished_product_dimensions_col_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "finished_product_additional_row",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "finished_product_additional_col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "finished_product_additional_col_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "finished_product_reference_row",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "finished_product_reference_col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "finished_product_identity_col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "production_quantity_row_1",
+   "fieldtype": "Section Break",
+   "label": "Production Requirements"
+  },
+  {
+   "fieldname": "production_quantity_col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "production_quantity_col_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "production_quantity_row_2",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "production_weight_col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "production_weight_col_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "prepared_components_row_1",
+   "fieldtype": "Section Break",
+   "label": "Material Selection"
+  },
+  {
+   "fieldname": "prepared_components_row_2",
+   "fieldtype": "Section Break",
+   "label": "Material Consumption"
+  },
+  {
+   "fieldname": "prepared_consumption_col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "prepared_consumption_col_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "prepared_components_row_3",
+   "fieldtype": "Section Break",
+   "label": "Weight Validation"
+  },
+  {
+   "fieldname": "prepared_components_col_3_row_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "material_status_row",
+   "fieldtype": "Section Break",
+   "label": "Material Production Status"
+  },
+  {
+   "fieldname": "process_row_1",
+   "fieldtype": "Section Break",
+   "label": "Route Configuration"
+  },
+  {
+   "fieldname": "process_row_2",
+   "fieldtype": "Section Break",
+   "label": "Operation Settings"
+  },
+  {
+   "fieldname": "process_col_2_row_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "summary_row_1",
+   "fieldtype": "Section Break",
+   "label": "Material Requirements"
+  },
+  {
+   "fieldname": "summary_row_2",
+   "fieldtype": "Section Break",
+   "label": "Planning Readiness"
+  },
+  {
+   "fieldname": "costing_row_1",
+   "fieldtype": "Section Break",
+   "label": "Material & Operation Costs"
+  },
+  {
+   "fieldname": "costing_row_2",
+   "fieldtype": "Section Break",
+   "label": "Component Costs"
+  },
+  {
+   "fieldname": "costing_col_2_row_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "costing_col_3_row_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "costing_row_3",
+   "fieldtype": "Section Break",
+   "label": "Additional Costs"
+  },
+  {
+   "fieldname": "costing_col_2_row_3",
+   "fieldtype": "Column Break"
   },
   {
    "fieldname": "prepared_components_section",
@@ -745,9 +1087,29 @@
    "label": "Production Summary"
   },
   {
+   "depends_on": "eval:doc.base_roll_production_method == 'Utilize Multiple Base Rolls from Stock'",
+   "fieldname": "multi_product_production_summary",
+   "fieldtype": "HTML",
+   "label": "Consolidated Production Summary",
+   "read_only": 1
+  },
+  {
    "fieldname": "costing_summary_section",
    "fieldtype": "Section Break",
    "label": "Cost Summary"
+  },
+  {
+   "fieldname": "material_production_col_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "material_production_details_section",
+   "fieldtype": "Section Break",
+   "label": "Material Production Details"
+  },
+  {
+   "fieldname": "material_production_details_col_2",
+   "fieldtype": "Column Break"
   },
   {
    "fieldname": "fp_col_2",

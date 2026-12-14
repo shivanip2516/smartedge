@@ -78,6 +78,7 @@ def worker_receipt(destination, physical_id, quantity, barrier, result):
 
 def worker_schedule(destination, barrier, result):
 	from smart_edge_custom.manufacturing.planning import schedule_operation
+	from frappe.utils import add_days, nowdate
 	frappe.set_user("Administrator")
 	_write_result(result + ".ready", {"pid": os.getpid()})
 	deadline = time.time() + 30
@@ -85,7 +86,7 @@ def worker_schedule(destination, barrier, result):
 		time.sleep(0.02)
 	try:
 		value = schedule_operation(
-			destination, planned_date="2026-12-01", workstation="Single Mould Extrusion",
+			destination, planned_date=add_days(nowdate(), 1), workstation="Single Mould Extrusion",
 			planned_start="09:00", duration_hours=1,
 		)
 		frappe.db.commit()
@@ -195,10 +196,16 @@ class TestPhase43Concurrency(unittest.TestCase):
 		return name
 
 	def _receipt(self, destination, physical_id, quantity):
+		barcode = None
+		for doctype in ("SmartEdge Roll", "SmartEdge Production Lot"):
+			barcode = frappe.db.get_value(doctype, {"physical_output_id": physical_id}, "business_barcode")
+			if barcode:
+				break
 		row = confirm_material_receipt(
 			destination_plan_entry=destination,
 			unique_physical_identity=physical_id,
 			received_quantity=quantity,
+			business_barcode=barcode,
 			idempotency_key=f"phase43-fixture-{frappe.generate_hash(length=16)}",
 		)
 		self.created["SmartEdge Material Receipt"].append(row["name"])

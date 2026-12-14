@@ -9,6 +9,8 @@
   "operation",
   "workstation",
   "planning_category",
+  "barcode_receiving_enabled",
+  "barcode_receiving_config_version",
   "mandatory",
   "stock_movement_type",
   "physical_processing_mode",
@@ -55,6 +57,21 @@
    "options": "\nExtrusion\nPrinting\nSlitting\nQC\nPacking\nMixing\nOther",
    "columns": 2,
    "in_list_view": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "barcode_receiving_enabled",
+   "fieldtype": "Check",
+   "label": "Barcode Receiving Enabled",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "barcode_receiving_config_version",
+   "fieldtype": "Int",
+   "hidden": 1,
+   "label": "Barcode Receiving Configuration Version",
+   "read_only": 1
   },
   {
    "columns": 2,

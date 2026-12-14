@@ -652,11 +652,15 @@ def get_reservation_intervals(workstation, window_start, window_end):
 	plan_rows = frappe.get_all(
 		"SmartEdge Production Plan Entry",
 		filters={"workstation": workstation, "status": ["in", ACTIVE_PLAN_STATUSES]},
-		fields=["name", "work_order", "operation", "planned_start_datetime", "planned_end_datetime"],
+		fields=[
+			"name", "work_order", "operation", "plan_type", "material_type",
+			"final_eb_bom_generator", "planned_start_datetime", "planned_end_datetime",
+		],
 		limit_page_length=5000,
 	)
 	reservations = []
 	represented_work_order_operations = set()
+	shared_reservation_keys = set()
 	for row in plan_rows:
 		if row.work_order and row.operation:
 			represented_work_order_operations.add((row.work_order, row.operation))
@@ -664,6 +668,22 @@ def get_reservation_intervals(workstation, window_start, window_end):
 			continue
 		start = get_datetime(row.planned_start_datetime)
 		end = get_datetime(row.planned_end_datetime)
+		if (
+			row.plan_type == "Required Material"
+			and row.operation == "Mixing"
+			and row.material_type in {"Compound", "Base Colour"}
+			and row.final_eb_bom_generator
+		):
+			group_key = (
+				row.final_eb_bom_generator,
+				row.operation,
+				workstation,
+				start,
+				end,
+			)
+			if group_key in shared_reservation_keys:
+				continue
+			shared_reservation_keys.add(group_key)
 		if start < window_end and end > window_start:
 			reservations.append((max(start, window_start), min(end, window_end), f"plan:{row.name}"))
 
@@ -1226,7 +1246,14 @@ def get_context_capacity_metrics(context, allocation_by_name, excluded_plan_entr
 	}
 
 
-def get_schedule_capacity_projection(entry, workstation, planned_date, shift=None, duration_hours=None):
+def get_schedule_capacity_projection(
+	entry,
+	workstation,
+	planned_date,
+	shift=None,
+	duration_hours=None,
+	excluded_plan_entries=None,
+):
 	"""Calculate the destination impact of moving one planning operation.
 
 	The current entry is removed from the destination totals before its proposed
@@ -1278,7 +1305,12 @@ def get_schedule_capacity_projection(entry, workstation, planned_date, shift=Non
 	allocations = prepare_capacity_allocations(allocation_rows, rate_rows)
 	context = (workstation, str(planned_date), shift)
 	entry_name = _value(entry, "name")
-	metrics = get_context_capacity_metrics(context, allocations, excluded_plan_entries={entry_name})
+	excluded_plan_entries = set(excluded_plan_entries or ()) | {entry_name}
+	metrics = get_context_capacity_metrics(
+		context,
+		allocations,
+		excluded_plan_entries=excluded_plan_entries,
+	)
 	if not metrics["availability_configured"]:
 		return _unverified_projection(
 			workstation,
@@ -1300,7 +1332,7 @@ def get_schedule_capacity_projection(entry, workstation, planned_date, shift=Non
 
 	other_hours = 0
 	for name, allocation in allocations.items():
-		if name == entry_name:
+		if name in excluded_plan_entries:
 			continue
 		if allocation.workstation != workstation or allocation.planned_date != str(planned_date):
 			continue
@@ -1311,7 +1343,7 @@ def get_schedule_capacity_projection(entry, workstation, planned_date, shift=Non
 	# Account for reservations not represented by a SmartEdge allocation.
 	reservation_key = "shift_reservation_hours_by_reference" if shift else "reservation_hours_by_reference"
 	for reference, hours in metrics["availability"].get(reservation_key, {}).items():
-		if reference == f"plan:{entry_name}":
+		if reference.startswith("plan:") and reference.removeprefix("plan:") in excluded_plan_entries:
 			continue
 		if reference.startswith("plan:") and reference.removeprefix("plan:") in allocations:
 			continue

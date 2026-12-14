@@ -226,6 +226,13 @@ def _is_first_material_consumption_entry(entry):
 def _has_material_requirements(production):
 	"""Detect configured raw materials without reading frontend-only values."""
 	generator = frappe.get_doc("Final EB BOM Generator", production)
+	# Existing Base Roll stock is the material input for this route.  The Base
+	# Colour item is intentionally retained on the generator for compatibility
+	# matching, but it must not make the first operation consume fresh raw
+	# material (or require a Compound item) a second time.
+	from smart_edge_custom.manufacturing.final_bom_generator import uses_existing_base_roll_stock
+	if uses_existing_base_roll_stock(generator):
+		return False
 	return bool(
 		generator.get("compound_item")
 		or generator.get("base_colour_item")
@@ -390,6 +397,41 @@ def _physical_batch_for_lot(lot_name):
 	return stock_batch_for_lot(lot_name)
 
 
+def _physical_batch_for_roll(roll, item_code=None):
+	"""Resolve a stock-bearing Batch for a Roll without accepting trace Batches."""
+	roll_name = roll.get("name") if roll else None
+	candidate = roll.get("source_batch") if roll else None
+	item_code = item_code or (roll.get("finished_item") if roll else None)
+	if not candidate:
+		frappe.throw(_("Roll {0} has no physical stock Batch mapping.").format(roll_name or _("selected roll")))
+
+	from smart_edge_custom.manufacturing.operation_batch import LOT_LINK, stock_batch_for_lot
+	batch = frappe.db.get_value("Batch", candidate, [LOT_LINK, "batch_qty"], as_dict=True)
+	if not batch or not batch.get(LOT_LINK) or flt(batch.get("batch_qty")) > 0:
+		return candidate
+	# A zero-quantity Batch with no stock evidence is an operation trace Batch.
+	# A real physical Batch may also be exhausted, so retain it when stock
+	# transactions or serial/batch evidence identify it as a stock Batch.
+	if frappe.db.exists("Stock Ledger Entry", {"batch_no": candidate, "is_cancelled": 0}) or frappe.db.exists(
+		"Serial and Batch Entry", {"batch_no": candidate}
+	):
+		return candidate
+
+	source_lot = roll.get("source_production_lot")
+	if not source_lot and roll.get("source_production_job"):
+		source_lot = frappe.db.get_value(
+			"SmartEdge Production Job", roll.get("source_production_job"), "output_production_lot"
+		)
+	physical = stock_batch_for_lot(source_lot, item_code) if source_lot else None
+	if not physical:
+		physical = frappe.db.get_value("Batch", {"custom_related_fg_batch": candidate}, "name")
+	if not physical or not frappe.db.exists("Stock Ledger Entry", {"batch_no": physical, "is_cancelled": 0}):
+		frappe.throw(_(
+			"Roll {0} references operation trace Batch {1}, but no transaction-backed physical stock Batch could be resolved."
+		).format(roll_name, candidate))
+	return physical
+
+
 def find_physical_input_lot(lot_name):
 	"""Walk through non-stock/QC lots to the latest physically posted predecessor."""
 	seen = set()
@@ -495,7 +537,7 @@ def final_wip_components(generator, jobs):
 
 
 def _batch(lot, job, entry, batch_id, previous_entry):
-	from smart_edge_custom.manufacturing.operation_batch import LOT_LINK, stock_batch_for_lot
+	from smart_edge_custom.manufacturing.operation_batch import stock_batch_for_lot
 	physical = stock_batch_for_lot(lot.name, lot.finished_item)
 	if physical:
 		return physical
@@ -507,25 +549,45 @@ def _batch(lot, job, entry, batch_id, previous_entry):
 	# informational purpose value.
 	if not frappe.db.get_value("Item", lot.finished_item, "has_batch_no"):
 		frappe.throw(_("Finished Goods Item {0} must be batch-controlled before physical operation posting.").format(lot.finished_item))
-	previous_lot = (lot.input_production_lot if previous_entry else None) or (frappe.db.get_value(
-		"SmartEdge Production Lot", {"production_job": entry.get("released_from_production_job")}, "name"
-	) if previous_entry and entry.get("released_from_production_job") else None)
 	doc = frappe.get_doc({
 		"doctype": "Batch", "batch_id": batch_id, "item": lot.finished_item,
 		"item_name": frappe.db.get_value("Item", lot.finished_item, "item_name"),
 		"reference_doctype": "SmartEdge Production Job", "reference_name": job.name,
 		"manufacturing_date": getdate(job.actual_end), "disabled": 0,
-		# This Batch is created only inside the same transaction as the physical
-		# Stock Entry. If posting fails, Frappe rolls back both records; a
-		# persisted trace-only Batch is never used as physical stock.
-		LOT_LINK: lot.name,
-		"custom_operation_name": lot.operation, "custom_operation_sequence": lot.operation_sequence,
-		"custom_operation_output_quantity": job.actual_qty_meter,
-		"custom_operation_completed_at": job.actual_end,
-		"custom_previous_operation_batch": frappe.db.get_value("Batch", {LOT_LINK: previous_lot}, "name") if previous_lot else None,
+		# Do not set custom_operation_lot before the Stock Entry exists. A new
+		# Batch has zero quantity at this point and would be classified by the
+		# operation-trace guard as non-stock, even though it is the physical
+		# output Batch being created by this transaction.
 	})
 	doc.insert(ignore_permissions=True)
 	return doc.name
+
+
+def _mark_physical_batch(batch_name, lot, job):
+	"""Attach operation genealogy only after the Batch has ledger evidence."""
+	if not batch_name:
+		return
+	try:
+		batch_meta = frappe.get_meta("Batch", cached=True)
+	except Exception:
+		# Lightweight orchestration tests may not provide DocType metadata. The
+		# real site always has Batch metadata before physical posting is enabled.
+		return
+	if not batch_meta.has_field("custom_operation_lot"):
+		return
+	from smart_edge_custom.manufacturing.operation_batch import LOT_LINK
+	values = {
+		LOT_LINK: lot.name,
+		"custom_operation_name": lot.operation,
+		"custom_operation_sequence": lot.operation_sequence,
+		"custom_operation_output_quantity": job.actual_qty_meter,
+		"custom_operation_completed_at": job.actual_end,
+	}
+	previous_lot = lot.input_production_lot
+	if previous_lot and batch_meta.has_field("custom_previous_operation_batch"):
+		from smart_edge_custom.manufacturing.operation_batch import batch_for_lot
+		values["custom_previous_operation_batch"] = batch_for_lot(previous_lot)
+	frappe.db.set_value("Batch", batch_name, values, update_modified=False)
 
 
 def _bundle(stock_entry, row, batch_no, qty, warehouse, direction):
@@ -1028,11 +1090,7 @@ def post_material_transfer_operation(lot, job, entry):
 	a new operation Batch and never consumes Compound/Base Colour.
 	"""
 	from smart_edge_custom.manufacturing.roll_tracking import append_stock_movement_history
-	previous_plan = entry.get("released_from_plan_entry") or entry.get("name")
-	rolls = frappe.get_all("SmartEdge Roll", filters={
-		"source_plan_entry": previous_plan,
-		"qc_status": "Passed",
-	}, fields=["name", "current_meter_quantity", "source_batch", "finished_item"], order_by="roll_sequence asc")
+	rolls = _eligible_operation_rolls(entry)
 	if not rolls:
 		frappe.throw(_("No Passed Rolls are available for {0} material transfer.").format(entry.get("operation") or entry.get("name")))
 	destination = entry.get("wip_warehouse") or entry.get("target_warehouse")
@@ -1050,7 +1108,7 @@ def post_material_transfer_operation(lot, job, entry):
 		item = validate_stock_item(item_code)
 		factor = _required_transfer_factor(item_code)
 		required_stock_qty = qty * factor
-		batch = roll.get("source_batch")
+		batch = _physical_batch_for_roll(roll, item_code)
 		source = _batch_source(batch, item_code, required_stock_qty, job.company)
 		reference = f"SmartEdge material transfer {job.name} {entry.name} {roll_name}"
 		existing = frappe.get_all("Stock Entry", filters={"remarks": reference, "docstatus": ["<", 2]}, fields=["name", "docstatus"])
@@ -1263,25 +1321,104 @@ def _operation_roll_source_plans(entry):
 def _eligible_operation_rolls(entry):
 	"""Resolve Passed Rolls through the complete upstream operation chain."""
 	plan_entries = _operation_roll_source_plans(entry)
-	if not plan_entries:
-		return []
-	return frappe.get_all("SmartEdge Roll", filters={
-		"source_plan_entry": ["in", plan_entries],
+	filters = {
 		"qc_status": "Passed",
 		"process_status": ["in", ["Available for Packing", "Reserved for Packing", "Packed"]],
-	}, fields=["name", "current_meter_quantity", "source_batch", "finished_item", "destination_warehouse"], order_by="roll_sequence asc")
+	}
+	fields = [
+		"name", "current_meter_quantity", "source_batch", "finished_item", "destination_warehouse",
+		"source_production_lot", "source_production_job",
+	]
+	rows = []
+	if plan_entries:
+		rows.extend(frappe.get_all(
+			"SmartEdge Roll",
+			filters={**filters, "source_plan_entry": ["in", plan_entries]},
+			fields=fields,
+			order_by="roll_sequence asc",
+		))
+	# The first operation of an existing-stock route has no upstream plan entry.
+	# Its authoritative source is the planning reservation written on the
+	# physical Roll itself.  Include that reservation without changing the
+	# normal upstream-chain lookup used by downstream operations.
+	if entry.get("final_eb_bom_generator"):
+		from smart_edge_custom.manufacturing.final_bom_generator import uses_existing_base_roll_stock
+		generator = frappe.get_doc("Final EB BOM Generator", entry.get("final_eb_bom_generator"))
+		if uses_existing_base_roll_stock(generator):
+			rows.extend(frappe.get_all(
+				"SmartEdge Roll",
+				filters={**filters, "reserved_for_plan_entry": entry.name},
+				fields=fields,
+				order_by="roll_sequence asc",
+			))
+	seen = set()
+	return [row for row in rows if not (row.name in seen or seen.add(row.name))]
 
 
-def _post_rollwise_operation_repack(lot, job, entry, batch_name, physical_input_lot, wip, rolls):
+def _post_rollwise_operation_repack(lot, job, entry, batch_name, physical_input_lot, wip, rolls, unusable_scrap_lot=None):
 	"""Post one Repack per eligible Roll into one shared output Batch."""
-	previous_batch = physical_input_batch(physical_input_lot)
 	generator = frappe.get_doc("Final EB BOM Generator", job.final_eb_bom_generator)
-	validate_physical_batch_for_production(previous_batch, generator, physical_input_lot)
-	item_code = lot.finished_item
+	previous_batch = physical_input_batch(physical_input_lot) if physical_input_lot else None
+	if previous_batch:
+		validate_physical_batch_for_production(previous_batch, generator, physical_input_lot)
 	total = sum(flt(row.get("current_meter_quantity")) for row in rolls)
 	expected = flt(job.good_qty) or flt(job.actual_qty_meter)
 	if total <= 0 or abs(total - expected) > 0.000001:
-		frappe.throw(_("Eligible Roll quantities ({0}) do not match the accepted operation quantity ({1}).").format(total, expected))
+		# A configured unusable-scrap disposition is the only supported way to
+		# account for physical process loss while consuming whole source Rolls.
+		scrap_quantity = flt(job.get("unusable_scrap"))
+		if not unusable_scrap_lot or scrap_quantity <= 0 or abs(total - expected - scrap_quantity) > 0.000001:
+			frappe.throw(_("Eligible Roll quantities ({0}) do not match the accepted operation quantity ({1}).").format(total, expected))
+	if unusable_scrap_lot:
+		from smart_edge_custom.manufacturing.unusable_scrap import append_storage_output, attach_storage_bundle, mark_stored, set_storage_metadata
+		scrap_quantity = flt(job.get("unusable_scrap"))
+		if scrap_quantity <= 0 or abs(total - expected - scrap_quantity) > 0.000001:
+			frappe.throw(_("Existing Roll input, accepted output and unusable scrap must reconcile before posting."))
+		reference = f"SmartEdge physical operation {job.name}"
+		stock_entry = frappe.new_doc("Stock Entry")
+		stock_entry.company = job.company
+		stock_entry.purpose = "Repack"
+		stock_entry.set_stock_entry_type()
+		stock_entry.posting_date = nowdate()
+		stock_entry.set_posting_time = 1
+		stock_entry.remarks = reference
+		set_storage_metadata(stock_entry, [unusable_scrap_lot])
+		input_rows = []
+		for roll in rolls:
+			input_item = roll.get("finished_item") or lot.finished_item
+			roll_source_batch = _physical_batch_for_roll(roll, input_item) if roll.get("source_batch") else previous_batch
+			if not roll_source_batch:
+				frappe.throw(_("Roll {0} has no source Batch for physical operation posting.").format(roll.get("name")))
+			row = stock_row(input_item, flt(roll.get("current_meter_quantity")), "__source__")
+			row["s_warehouse"] = _batch_source(roll_source_batch, input_item, row["qty"] * row["conversion_factor"], job.company)
+			stock_entry.append("items", row)
+			input_rows.append((row, roll, roll_source_batch))
+		output_row = stock_row(lot.finished_item, expected, wip, inward=True)
+		output_row["is_finished_item"] = 1
+		stock_entry.append("items", output_row)
+		unusable_pair = append_storage_output(stock_entry, unusable_scrap_lot)
+		stock_entry.insert(ignore_permissions=True)
+		validate_posted_precision(stock_entry)
+		for row, roll, source_batch in input_rows:
+			_bundle(stock_entry, row, source_batch, row.transfer_qty, row.s_warehouse, "Outward")
+		_bundle(stock_entry, output_row, batch_name, output_row.transfer_qty, wip, "Inward")
+		attach_storage_bundle(stock_entry, unusable_pair)
+		stock_entry.save(ignore_permissions=True)
+		stock_entry.submit()
+		_mark_physical_batch(batch_name, lot, job)
+		capture_stock_entry(stock_entry)
+		for _row, roll, source_batch in input_rows:
+			append_stock_movement_history(roll.get("name"), operation=entry.operation, operation_sequence=entry.sequence,
+				production_job=job.name, plan_entry=entry.name, quantity=flt(roll.get("current_meter_quantity")), source_batch=source_batch,
+				output_batch=batch_name, source_warehouse=_row.s_warehouse, target_warehouse=wip,
+				stock_entry=stock_entry.name, movement_type="Repack", status="Submitted")
+		job.db_set("manufacturing_stock_entry", stock_entry.name, update_modified=False)
+		if lot.meta.has_field("stock_entry"):
+			lot.db_set("stock_entry", stock_entry.name, update_modified=False)
+		mark_stored([unusable_scrap_lot], stock_entry.name)
+		link_operation_posting(lot, job, stock_entry.name)
+		_posting_log(entry, "submitted_rollwise_with_scrap", production_job=job.name, stock_entry=stock_entry.name, output_batch=batch_name)
+		return stock_entry.name
 	posted = []
 	from smart_edge_custom.manufacturing.batch_genealogy import capture_stock_entry
 	from smart_edge_custom.manufacturing.roll_tracking import append_stock_movement_history
@@ -1295,6 +1432,10 @@ def _post_rollwise_operation_repack(lot, job, entry, batch_name, physical_input_
 				frappe.throw(_("Draft physical Roll Stock Entry {0} exists; review it before retrying.").format(existing[0].name))
 			posted.append(existing[0].name)
 			continue
+		input_item = roll.get("finished_item") or lot.finished_item
+		roll_source_batch = _physical_batch_for_roll(roll, input_item) if roll.get("source_batch") else previous_batch
+		if not roll_source_batch:
+			frappe.throw(_("Roll {0} has no source Batch for physical operation posting.").format(roll_name))
 		stock_entry = frappe.new_doc("Stock Entry")
 		stock_entry.company = job.company
 		stock_entry.purpose = "Repack"
@@ -1302,21 +1443,22 @@ def _post_rollwise_operation_repack(lot, job, entry, batch_name, physical_input_
 		stock_entry.posting_date = nowdate()
 		stock_entry.set_posting_time = 1
 		stock_entry.remarks = reference
-		input_row = stock_row(item_code, qty, "__source__")
-		input_row["s_warehouse"] = _batch_source(previous_batch, item_code, input_row["qty"] * input_row["conversion_factor"], job.company)
+		input_row = stock_row(input_item, qty, "__source__")
+		input_row["s_warehouse"] = _batch_source(roll_source_batch, input_item, input_row["qty"] * input_row["conversion_factor"], job.company)
 		stock_entry.append("items", input_row)
-		output_row = stock_row(item_code, qty, wip, inward=True)
+		output_row = stock_row(lot.finished_item, qty, wip, inward=True)
 		output_row["is_finished_item"] = 1
 		stock_entry.append("items", output_row)
 		stock_entry.insert(ignore_permissions=True)
 		validate_posted_precision(stock_entry)
-		_bundle(stock_entry, stock_entry.items[0], previous_batch, stock_entry.items[0].transfer_qty, stock_entry.items[0].s_warehouse, "Outward")
+		_bundle(stock_entry, stock_entry.items[0], roll_source_batch, stock_entry.items[0].transfer_qty, stock_entry.items[0].s_warehouse, "Outward")
 		_bundle(stock_entry, stock_entry.items[1], batch_name, stock_entry.items[1].transfer_qty, wip, "Inward")
 		stock_entry.save(ignore_permissions=True)
 		stock_entry.submit()
+		_mark_physical_batch(batch_name, lot, job)
 		capture_stock_entry(stock_entry)
 		append_stock_movement_history(roll_name, operation=entry.operation, operation_sequence=entry.sequence,
-			production_job=job.name, plan_entry=entry.name, quantity=qty, source_batch=previous_batch,
+			production_job=job.name, plan_entry=entry.name, quantity=qty, source_batch=roll_source_batch,
 			output_batch=batch_name, source_warehouse=input_row["s_warehouse"], target_warehouse=wip,
 			stock_entry=stock_entry.name, movement_type="Repack", status="Submitted")
 		posted.append(stock_entry.name)
@@ -1397,11 +1539,25 @@ def post_operation(lot, job, entry, batch_name, batch_id_factory):
 		from smart_edge_custom.manufacturing.unusable_scrap import set_storage_metadata
 		set_storage_metadata(stock_entry, [unusable_scrap_lot])
 	physical_input_lot = find_physical_input_lot(lot.input_production_lot)
+	if not physical_input_lot and not rework_roll:
+		generator = frappe.get_doc("Final EB BOM Generator", job.final_eb_bom_generator)
+		from smart_edge_custom.manufacturing.final_bom_generator import uses_existing_base_roll_stock
+		from smart_edge_custom.manufacturing.planning import is_extrusion_operation
+		operation_is_known = bool(entry.get("operation") or entry.get("operation_row") or entry.get("planning_category"))
+		if uses_existing_base_roll_stock(generator) or (operation_is_known and not is_extrusion_operation(entry)):
+			eligible_rolls = _eligible_operation_rolls(entry)
+			if eligible_rolls:
+				return _post_rollwise_operation_repack(
+					lot, job, entry, batch_name, None, wip, eligible_rolls, unusable_scrap_lot
+				)
+			frappe.throw(_(
+				"No reserved physical Base Rolls are available for existing-stock operation {0}."
+			).format(entry.get("operation") or entry.get("name")))
 	if physical_input_lot and not rework_roll:
 		eligible_rolls = _eligible_operation_rolls(entry)
 		if eligible_rolls:
 			return _post_rollwise_operation_repack(
-				lot, job, entry, batch_name, physical_input_lot, wip, eligible_rolls
+				lot, job, entry, batch_name, physical_input_lot, wip, eligible_rolls, unusable_scrap_lot
 			)
 	from smart_edge_custom.manufacturing.scrap_recovery import get_recovered_components
 	recovered_components, recovered_batches, recovered_allocations = get_recovered_components(production_job=job.name)
@@ -1466,6 +1622,7 @@ def post_operation(lot, job, entry, batch_name, batch_id_factory):
 		attach_storage_bundle(stock_entry, unusable_pair)
 	stock_entry.save(ignore_permissions=True)
 	stock_entry.submit()
+	_mark_physical_batch(batch_name, lot, job)
 	if rework_roll and frappe.get_meta("SmartEdge Roll", cached=True).has_field("rework_stock_entry"):
 		frappe.db.set_value("SmartEdge Roll", rework_roll, "rework_stock_entry", stock_entry.name, update_modified=False)
 	_posting_log(

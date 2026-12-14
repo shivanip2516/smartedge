@@ -47,7 +47,7 @@ class TestRollTrackingUnit(unittest.TestCase):
 				return None
 			return "ITEM-1"
 		fake_db = SimpleNamespace(get_value=get_value)
-		with patch.object(roll_tracking.frappe, "get_all", return_value=[]), patch.object(roll_tracking.frappe, "new_doc", side_effect=new_doc), patch.object(roll_tracking.frappe, "db", fake_db), patch.object(roll_tracking, "_source_batch", return_value=None), patch.object(roll_tracking, "now_datetime", return_value="2026-11-17 00:00:00"):
+		with patch("smart_edge_custom.manufacturing.grouped_roll.grouped_roll_master_enabled", return_value=False), patch.object(roll_tracking.frappe, "get_all", return_value=[]), patch.object(roll_tracking.frappe, "new_doc", side_effect=new_doc), patch.object(roll_tracking.frappe, "db", fake_db), patch.object(roll_tracking, "_source_batch", return_value=None), patch.object(roll_tracking, "now_datetime", return_value="2026-11-17 00:00:00"):
 			result = roll_tracking.create_rolls_for_extrusion(job, entry, [{"roll_no": 1, "meter_quantity": 4000}, {"roll_no": 2, "meter_quantity": 3000}, {"roll_no": 3, "meter_quantity": 3000}])
 		self.assertEqual(len(result), 3)
 		self.assertEqual([roll.current_meter_quantity for roll in created], [4000, 3000, 3000])

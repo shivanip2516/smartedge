@@ -110,16 +110,17 @@ const final = ["Extrusion", "Printing", "Packing"].map((operation, index) => ({
 const materials = ["Compound", "Base Colour"].map((material_type, index) => ({
 	id: "MAT-" + index, production: "GEN", execution_key: "production:GEN:PLAN-0", plan_type: "Required Material",
 	material_type, operation: "Mixing", status: "Pending", operation_sequence: 0,
+	production_finished_item: "FG-ITEM", production_finished_item_name: "Finished EB Item Name",
 }));
 board.state = { board: { all_operations: [...final, ...materials, final[0]] }, filters: {} };
 const groups = board.get_item_groups();
 assert.equal(groups.length, 1);
-const finished = groups.find((group) => group.parent.plan_type === "Final EB");
-assert.equal(finished.total_count, 5);
+const finished = groups[0];
+assert.equal(finished.total_count, 4);
 assert.deepEqual(Array.from(finished.operations.filter((row) => row.plan_type === "Final EB"), (row) => row.operation), ["Extrusion", "Printing", "Packing"]);
-assert.equal(finished.parent.finished_item, "FG-ITEM");
-assert.equal(finished.parent.item_name, "Finished EB Item Name");
-assert.equal(groups.filter((group) => group.parent.plan_type === "Required Material").length, 0);
+assert.equal(finished.parent.production_finished_item, "FG-ITEM");
+assert.equal(finished.parent.production_finished_item_name, "Finished EB Item Name");
+assert.equal(finished.parent.combined_material, true);
 assert.equal(finished.operations.filter((row) => row.plan_type === "Required Material").length, 2);
 
 // Render the existing details panel; lot references must not generate new cards.
@@ -162,7 +163,7 @@ assert.equal(completedGroups.length, 1, "The parent card must remain after Packi
 assert.equal(completedGroups[0].status, "Completed");
 assert.equal(completedGroups[0].column_key, "2026-10-30");
 assert.equal(completedGroups[0].operations.length, 5);
-assert.equal(completedGroups[0].parent.plan_type, "Final EB");
+assert.equal(completedGroups[0].parent.combined_material, true);
 board.state.board = originalBoard;
 assert.match(read("./smart_edge_custom/page/smartedge_production_planning/smartedge_production_planning.css"),
 	/\.se-operation-lot-id\s*\{[^}]*display:\s*block;[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/);

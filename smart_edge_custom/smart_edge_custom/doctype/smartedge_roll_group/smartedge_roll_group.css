@@ -1,0 +1,98 @@
+.se-roll-group-summary {
+	margin: 0.25rem 0 1rem;
+}
+
+.se-roll-group-data-section {
+	margin: 0 0 24px;
+}
+
+.se-roll-group-data-section__title {
+	font-size: var(--text-md);
+	font-weight: 500;
+	line-height: 1.4;
+	margin: 0 0 12px;
+	text-align: left;
+}
+
+.se-roll-group-data-section:first-child .se-roll-group-data-section__title {
+	margin-top: 0;
+}
+
+.se-roll-group-last-summary-section {
+	margin-bottom: 0;
+}
+
+.se-roll-group-datatable {
+	width: 100%;
+	min-width: 0;
+}
+
+.se-roll-group-summary-table .datatable,
+.se-roll-group-batch-table .datatable,
+.se-roll-group-membership-table .datatable {
+	width: 100%;
+}
+
+.se-roll-group-summary-table .dt-scrollable,
+.se-roll-group-batch-table .dt-scrollable {
+	width: 100%;
+	overflow: hidden !important;
+}
+
+.se-roll-group-membership-table .dt-scrollable {
+	max-width: 100%;
+	max-height: 32rem;
+	overflow-x: auto !important;
+	overflow-y: auto !important;
+}
+
+.se-roll-group-summary-table .dt-cell__content,
+.se-roll-group-batch-table .dt-cell__content,
+.se-roll-group-membership-table .dt-cell__content {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: clip;
+	line-height: 1.35;
+}
+
+.se-roll-group-membership-table .dt-cell__content a {
+	display: inline-block;
+	max-width: 100%;
+	white-space: nowrap;
+}
+
+.se-roll-group-summary__note {
+	display: block;
+	margin-top: 12px;
+	font-size: var(--text-sm);
+	line-height: 1.4;
+}
+
+.se-roll-group-summary-section {
+	margin-bottom: 0;
+}
+
+.se-roll-group-membership-section {
+	margin-top: 24px;
+}
+
+.se-roll-group-membership-field {
+	margin-top: 12px;
+}
+
+.se-roll-group-context {
+	display: flex;
+	flex-direction: column;
+	gap: 0.15rem;
+	padding-top: 1.85rem;
+}
+
+.se-roll-group-context strong {
+	font-weight: 500;
+}
+
+@media (max-width: 767px) {
+	.se-roll-group-data-section__title {
+		margin-top: 0.75rem;
+	}
+}

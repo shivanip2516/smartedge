@@ -1,14 +1,11 @@
-<style>.se-barcode-label{width:76mm;padding:4mm;font:9pt Arial;color:#000}.se-barcode-label img{display:block;width:68mm;height:18mm;margin:2mm auto}.se-barcode-label h3{margin:0 0 2mm}</style>
+{% set item = frappe.db.get_value('Item', doc.finished_item, ['item_name', 'custom_size', 'custom_type_short_code', 'custom_color'], as_dict=True) or {} %}
+{% set company = frappe.db.get_value('SmartEdge Production Job', doc.production_job, 'company') if doc.production_job else '' %}
+{% set company_name = frappe.db.get_value('Company', company, 'company_name') if company else '' %}
+<style>.se-barcode-label{width:76mm;padding:4mm;background:#fff;color:#000;font:9pt Arial;text-align:center}.se-barcode-label img{display:block;width:68mm;height:18mm;margin:2mm auto}.se-barcode-value{font-weight:700;overflow-wrap:anywhere;margin-bottom:3mm}.se-barcode-details{display:grid;grid-template-columns:1fr 1fr;gap:3mm;text-align:left;border-top:1px solid #ddd;border-bottom:1px solid #ddd;padding:2mm 0;margin-bottom:3mm}.se-barcode-details b{display:block;font-size:10px;color:#666}.se-barcode-details span,.se-barcode-item{font-weight:700;overflow-wrap:anywhere}</style>
 <div class="se-barcode-label">
-<h3>SmartEdge Material Output</h3>
-<div><b>Item:</b> {{ doc.finished_item_name or doc.finished_item }}</div>
-<div><b>Item Code:</b> {{ doc.finished_item }}</div>
-<div><b>Quantity:</b> {{ doc.produced_quantity }} {{ doc.quantity_uom }}</div>
-<div><b>Business Barcode:</b> {{ doc.business_barcode }}</div>
+<div style="font-size:14px;font-weight:700;margin-bottom:2mm">{{ company_name or '' }}</div>
 <img src="{{ get_barcode_svg_data_uri(doc.business_barcode) }}" alt="Business Code 128">
-<div><b>Physical Output:</b> {{ doc.physical_output_id or doc.name }}</div>
-<img src="{{ get_barcode_svg_data_uri(doc.physical_output_id or doc.name) }}" alt="Physical Code 128">
-<div><b>Operation-output Identity:</b> {{ doc.operation_output_identity }}</div>
-<img src="{{ get_barcode_svg_data_uri(doc.operation_output_identity) }}" alt="Operation-output Code 128">
-<div><b>Production Lot:</b> {{ doc.name }}<br><b>Production Job:</b> {{ doc.production_job }}<br><b>Operation:</b> {{ doc.operation }}</div>
+<div class="se-barcode-value">{{ doc.business_barcode }}</div>
+<div class="se-barcode-details"><div><b>Size</b><span>{{ item.custom_size or '' }}</span></div><div><b>Length</b><span>{{ doc.produced_quantity }} {{ doc.quantity_uom }}</span></div><div><b>Type</b><span>{{ item.custom_type_short_code or '' }}</span></div><div><b>Colour</b><span>{{ item.custom_color or '' }}</span></div></div>
+<div class="se-barcode-item">{{ item.item_name or doc.finished_item }}</div>
 </div>

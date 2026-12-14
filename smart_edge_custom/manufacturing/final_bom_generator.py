@@ -6,7 +6,6 @@ from frappe.utils import cint, flt
 
 from smart_edge_custom.manufacturing.batch_manufacturing import get_active_batch_bom
 from smart_edge_custom.manufacturing.fifo_batch_selection import (
-	InsufficientBatchStockError,
 	get_fifo_batch_allocations,
 	get_kg_to_stock_factor,
 )
@@ -33,30 +32,36 @@ GENERATOR_LIFECYCLE_STATUSES = {
 	"Cancelled",
 }
 GENERATOR_VISIBLE_STATUSES = (
-	"Material Planning Pending",
-	"Material Planning Completed",
-	"Material Production Pending",
-	"Material Ready",
-	"Production Planning Pending",
+	"Draft",
+	"Material Pending",
+	"Material In Progress",
+	"Ready for Planning",
 	"Partially Planned",
-	"Fully Planned",
+	"Planned",
 	"In Production",
 	"Completed",
+	"Cancelled",
 )
 LEGACY_TO_VISIBLE_STATUS = {
-	"Draft": "Material Planning Pending",
-	"Material Configuration Pending": "Material Planning Pending",
-	"Material Production In Progress": "Material Production Pending",
-	"Material Production Planned": "Material Production Pending",
-	"Ready to Send to Planning": "Material Planning Completed",
-	"Sent to Planning": "Production Planning Pending",
-	"Materials Produced": "Material Ready",
+	"Draft": "Draft",
+	"Material Configuration Pending": "Material Pending",
+	"Material Production In Progress": "Material In Progress",
+	"Material Production Planned": "Material In Progress",
+	"Ready to Send to Planning": "Ready for Planning",
+	"Sent to Planning": "Ready for Planning",
+	"Materials Produced": "Ready for Planning",
 	"Production Completed": "Completed",
-	"Ready for Planning": "Production Planning Pending",
+	"Material Planning Pending": "Material Pending",
+	"Material Planning Completed": "Ready for Planning",
+	"Material Production Pending": "Material Pending",
+	"Material Ready": "Ready for Planning",
+	"Production Planning Pending": "Ready for Planning",
 	"Partially Planned": "Partially Planned",
-	"Planned": "Fully Planned",
+	"Fully Planned": "Planned",
+	"Planned": "Planned",
 	"In Production": "In Production",
 	"Completed": "Completed",
+	"Cancelled": "Cancelled",
 }
 WEIGHT_FACTOR_LOCKED_STATUSES = {
 	"Ready for Planning",
@@ -77,6 +82,442 @@ PRODUCTION_QUANTITY_TOLERANCE = 0.000001
 LEGACY_NON_STOCK = "Legacy Non-Stock"
 PHYSICAL_WIP = "Physical WIP"
 PHYSICAL_MOVEMENT_TYPES = {"Stockable WIP Output", "WIP Transfer / Processing"}
+EXISTING_BASE_ROLL_METHOD = "Utilize Existing Base Roll Stock"
+MULTI_BASE_ROLL_METHOD = "Utilize Multiple Base Rolls from Stock"
+
+# Only these fields belong to the operation-preview child table. Preview
+# responses also contain Frappe child-document metadata; copying that metadata
+# into new grid rows can create duplicate or blank rows on save/reload.
+OPERATION_PREVIEW_FIELDS = (
+	"sequence", "operation", "workstation", "planning_category",
+	"standard_time", "time_uom", "planned_rate", "machine_cost",
+	"labour_cost", "mandatory", "is_qc", "is_printing", "is_slitting",
+	"is_extrusion", "stock_movement_type", "physical_processing_mode",
+	"wip_warehouse", "barcode_receiving_enabled", "barcode_receiving_config_version",
+)
+
+
+def operation_preview_row_payload(row, sequence=None):
+	"""Return safe child-row data without Frappe parent/idx metadata."""
+	value = row.get if hasattr(row, "get") else lambda key, default=None: default
+	payload = {fieldname: value(fieldname) for fieldname in OPERATION_PREVIEW_FIELDS}
+	if sequence is not None:
+		payload["sequence"] = sequence
+	if value("name"):
+		payload["name"] = value("name")
+	return payload
+
+
+def operation_barcode_receiving_snapshot(operation):
+	"""Resolve the current Operation Master value for a release candidate."""
+	from smart_edge_custom.manufacturing.barcode import get_operation_barcode_receiving_snapshot
+
+	return get_operation_barcode_receiving_snapshot(operation)
+
+
+def uses_existing_base_roll_stock(doc):
+	return (doc.get("base_roll_production_method") if hasattr(doc, "get") else None) == EXISTING_BASE_ROLL_METHOD
+
+
+def uses_multiple_base_roll_stock(doc):
+	return (doc.get("base_roll_production_method") if hasattr(doc, "get") else None) == MULTI_BASE_ROLL_METHOD
+
+
+def validate_multi_product_configuration(doc):
+	"""Validate and snapshot the Phase 2 product-selection foundation only."""
+	if not uses_multiple_base_roll_stock(doc):
+		return []
+	rows = list(doc.get("multi_product_items") or [])
+	if not rows:
+		frappe.throw(_("Select at least one Finished Product for multi-product Base Roll utilization."))
+
+	seen = set()
+	configurations = []
+	for row in rows:
+		item_code = row.get("finished_item")
+		if not item_code:
+			frappe.throw(_("Every Finished Products row must have a Finished Product Item."))
+		if item_code in seen:
+			frappe.throw(_("Finished Product {0} is selected more than once.").format(frappe.bold(item_code)))
+		seen.add(item_code)
+		config = get_finished_item_configuration(item_code)
+		if not config.get("finished_item_name"):
+			frappe.throw(_("Finished Product Item {0} has incomplete configuration.").format(frappe.bold(item_code)))
+		if config.get("disabled") or config.get("include_item_in_manufacturing") == 0:
+			frappe.throw(_("Finished Product Item {0} is disabled or not enabled for manufacturing.").format(frappe.bold(item_code)))
+		for fieldname in ("finished_item_name", "custom_size", "thickness_mm", "width_mm", "weight_factor", "stock_uom"):
+			if callable(getattr(row, "set", None)):
+				row.set(fieldname, config.get(fieldname))
+			else:
+				row[fieldname] = config.get(fieldname)
+		configurations.append((row, config))
+
+	if not doc.get("base_colour_item"):
+		frappe.throw(_("Base Colour Item is required for multi-product Base Roll utilization."))
+	validate_prepared_item(doc.base_colour_item, "Base Colour", _("Base Colour Item"))
+	incompatible = []
+	for row, config in configurations:
+		expected = config.get("base_colour_item")
+		if expected and expected != doc.base_colour_item:
+			incompatible.append(f"{row.finished_item} ({expected})")
+	if incompatible:
+		frappe.throw(
+			_("The selected Base Colour Item is incompatible with: {0}.").format(", ".join(incompatible)),
+			title=_("Incompatible Base Colour"),
+		)
+	return configurations
+
+
+def get_selected_base_roll_meters(doc):
+	try:
+		selection = frappe.parse_json(doc.get("base_roll_selection") or "{}")
+	except (TypeError, ValueError):
+		return 0
+	return sum(flt(row.get("selected_meters")) for row in selection.get("groups") or [])
+
+
+def _parse_base_roll_selection(doc):
+	try:
+		value = frappe.parse_json(doc.get("base_roll_selection") or "{}")
+	except (TypeError, ValueError):
+		frappe.throw(_("Base Roll selection is invalid. Refresh the stock availability and try again."))
+	if not isinstance(value, dict):
+		frappe.throw(_("Base Roll selection is invalid. Refresh the stock availability and try again."))
+	return value
+
+
+def _multi_product_row_map(doc):
+	rows = {}
+	for row in (doc.get("multi_product_items") or []):
+		if not row.get("finished_item"):
+			continue
+		# New unsaved grid rows can be renamed by Frappe during parent insert;
+		# retain both stable identities so product allocations created before
+		# save remain valid without weakening the selected-product check.
+		rows[str(row.get("name") or row.get("finished_item"))] = row
+		rows.setdefault(str(row.get("finished_item")), row)
+	return rows
+
+
+def validate_multi_product_base_roll_selection(doc):
+	"""Validate product-owned, roll-length selections without reserving stock."""
+	if not uses_multiple_base_roll_stock(doc):
+		return 0
+
+	selection = _parse_base_roll_selection(doc)
+	allocations = selection.get("product_allocations") or []
+	if not allocations:
+		frappe.throw(_("Assign at least one Base Roll to a Finished Product."))
+
+	products = _multi_product_row_map(doc)
+	valid_items = {str(row.get("finished_item")) for row in products.values()}
+	if not products:
+		frappe.throw(_("Select at least one Finished Product before selecting Base Rolls."))
+	# The map intentionally contains both child-row and finished-item aliases.
+	# Normalize those aliases to one canonical row before accumulating totals;
+	# otherwise each selected product is counted twice during preview validation.
+	unique_products = {
+		str(row.get("name") or row.get("finished_item")): row
+		for row in products.values()
+	}
+	product_aliases = {
+		str(alias): str(row.get("name") or row.get("finished_item"))
+		for alias, row in products.items()
+	}
+
+	from smart_edge_custom.manufacturing.grouped_roll import get_base_roll_stock_availability
+
+	availability = get_base_roll_stock_availability(
+		base_colour_item=doc.get("base_colour_item"),
+		selected_finished_items=sorted(valid_items),
+		company=doc.get("company"),
+		source_warehouse=doc.get("source_warehouse"),
+	)
+	available_groups = {
+		flt(row.get("roll_size_meter")): row for row in availability.get("groups") or []
+	}
+	if not available_groups:
+		frappe.throw(_("No eligible shared Base Roll stock is available for the selected Finished Products."))
+
+	pool_totals = {}
+	product_totals = {key: {"rolls": 0, "meters": 0} for key in unique_products}
+	normalized_allocations = []
+	for raw in allocations:
+		product_row = str(raw.get("product_row") or raw.get("finished_item") or "")
+		product = products.get(product_row)
+		if not product or product.get("finished_item") not in valid_items:
+			frappe.throw(_("A Base Roll allocation refers to an unselected Finished Product."))
+		length = flt(raw.get("roll_length"))
+		group = available_groups.get(length)
+		try:
+			count = int(raw.get("selected_roll_count"))
+		except (TypeError, ValueError):
+			count = -1
+		try:
+			raw_count = float(raw.get("selected_roll_count"))
+		except (TypeError, ValueError):
+			raw_count = -1
+		if not group or count < 0 or raw_count != count:
+			frappe.throw(_("Invalid Roll quantity for {0} Meter stock.").format(length or "unknown"))
+		pool_totals[length] = pool_totals.get(length, 0) + count
+		meters = count * length
+		product_key = product_aliases.get(product_row) or product_row
+		product_totals[product_key]["rolls"] += count
+		product_totals[product_key]["meters"] += meters
+		normalized_allocations.append({
+			"product_row": product_row,
+			"finished_item": product.get("finished_item"),
+			"roll_length": length,
+			"selected_roll_count": count,
+			"selected_meters": meters,
+		})
+
+	for length, count in pool_totals.items():
+		if count > cint(available_groups[length].get("available_roll_count")):
+			frappe.throw(
+				_("Selected Rolls for {0} Meter stock ({1}) exceed the shared available quantity ({2}).").format(
+					length, count, cint(available_groups[length].get("available_roll_count"))
+				)
+			)
+
+		requested_groups = {
+			flt(row.get("roll_length")): int(row.get("selected_roll_count") or 0)
+			for row in (selection.get("groups") or [])
+		}
+		if set(requested_groups) != set(pool_totals) or any(requested_groups.get(length, 0) != count for length, count in pool_totals.items()):
+			frappe.throw(_("Product-wise Roll allocations must match the selected shared pool quantities."))
+
+	if not any(total["rolls"] for total in product_totals.values()):
+		frappe.throw(_("Select at least one Base Roll before continuing."))
+
+	products_summary = []
+	for product_row, total in product_totals.items():
+		product = unique_products[product_row]
+		weight = total["meters"] * flt(product.get("thickness_mm")) * flt(product.get("width_mm")) * flt(product.get("weight_factor")) / 1000
+		products_summary.append({
+			"product_row": product_row,
+			"finished_item": product.get("finished_item"),
+			"selected_rolls": total["rolls"],
+			"selected_meters": total["meters"],
+			"input_weight_kg": weight,
+		})
+
+	selection["version"] = 2
+	selection["method"] = MULTI_BASE_ROLL_METHOD
+	selection["product_allocations"] = normalized_allocations
+	selection["products"] = products_summary
+	selection["groups"] = [
+		{
+			"roll_length": length,
+			"selected_roll_count": count,
+			"selected_meters": count * length,
+		}
+		for length, count in sorted(pool_totals.items())
+		if count > 0
+	]
+	selection["total_selected_rolls"] = sum(row["selected_roll_count"] for row in selection["groups"])
+	selection["total_selected_meters"] = sum(row["selected_meters"] for row in selection["groups"])
+	set_doc_value(doc, "base_roll_selection", frappe.as_json(selection))
+	return selection["total_selected_meters"]
+
+
+def _multi_product_stage_context(selection, availability, product_row=None):
+	"""Return the possible current stages for the selected shared stock pools.
+
+	The Phase 4 selection stores roll length and quantity, not a physical-roll
+	reservation.  A preview must therefore be conservative: if a shared length
+	pool contains rolls at different stages, the route cannot safely choose one
+	starting operation before Phase 6 allocation resolves the physical rolls.
+	"""
+	groups_by_length = {
+		flt(row.get("roll_size_meter")): row for row in availability.get("groups") or []
+	}
+	stages = set()
+	lengths = {
+		flt(row.get("roll_length"))
+		for row in (selection.get("product_allocations") or [])
+		if (product_row is None or row.get("product_row") == product_row)
+		and cint(row.get("selected_roll_count"))
+	}
+	for row in selection.get("groups") or []:
+		if not cint(row.get("selected_roll_count")) or flt(row.get("roll_length")) not in lengths:
+			continue
+		group = groups_by_length.get(flt(row.get("roll_length"))) or {}
+		for roll in group.get("eligible_rolls") or []:
+			stages.add((roll.get("current_route_operation_reference"), roll.get("current_operation")))
+	return stages
+
+
+def _route_operation_index(route_doc, reference, operation):
+	for index, row in enumerate(sorted(route_doc.get("operations") or [], key=lambda item: item.sequence)):
+		if reference and row.get("name") == reference:
+			return index
+		if operation and row.get("operation") == operation:
+			return index
+	return None
+
+
+def _multi_product_downstream_operations(operations, route_doc, stage_context):
+	"""Filter only operations after the selected roll's completed stage."""
+	if not stage_context:
+		return [], _("The selected Base Roll stock has no resolvable processing stage.")
+	if len(stage_context) != 1:
+		return [], _("Selected Base Roll stock contains multiple processing stages; physical roll allocation is required before choosing a starting operation.")
+	reference, operation = next(iter(stage_context))
+	if not reference and not operation:
+		return [], _("The selected Base Roll stock has no resolvable processing stage.")
+	completed_index = _route_operation_index(route_doc, reference, operation)
+	if completed_index is None:
+		return [], _("The selected Base Roll stage is not present in the applicable Process Route.")
+	route_rows = sorted(route_doc.get("operations") or [], key=lambda item: item.sequence)
+	allowed_references = {row.get("name") for row in route_rows[completed_index + 1:] if row.get("name")}
+	allowed_operations = {row.get("operation") for row in route_rows[completed_index + 1:] if row.get("operation")}
+	filtered = [
+		row for row in operations
+		if (row.get("route_operation_reference") and row.get("route_operation_reference") in allowed_references)
+		or (not row.get("route_operation_reference") and row.get("operation") in allowed_operations)
+	]
+	if not filtered:
+		return [], _("No downstream operation remains after the selected Base Roll stage.")
+	return filtered, None
+
+
+def _multi_product_operation_summary(product_previews):
+	consolidated = {}
+	for product in product_previews:
+		for operation in product.get("operations") or []:
+			key = (
+				product.get("route"), operation.get("sequence"), operation.get("operation"), operation.get("workstation"),
+				operation.get("stock_movement_type"), operation.get("physical_processing_mode"),
+			)
+			row = consolidated.setdefault(key, {
+				"sequence": operation.get("sequence"),
+				"route_operation_reference": operation.get("route_operation_reference"),
+				"operation": operation.get("operation"),
+				"workstation": operation.get("workstation"),
+				"route": product.get("route"),
+				"planning_category": operation.get("planning_category"),
+				"stock_movement_type": operation.get("stock_movement_type"),
+				"physical_processing_mode": operation.get("physical_processing_mode"),
+				"products": [],
+			})
+			row["products"].append({
+				"product_row": product.get("product_row"),
+				"finished_item": product.get("finished_item"),
+				"selected_rolls": product.get("selected_rolls"),
+				"selected_meters": product.get("selected_meters"),
+			})
+	return list(consolidated.values())
+
+
+@frappe.whitelist()
+def calculate_multi_product_preview(source):
+	"""Return product-wise route/material requirements only; no stock mutation."""
+	if isinstance(source, str):
+		source = frappe.parse_json(source)
+	doc = frappe._dict(source or {})
+	doc.multi_product_items = [frappe._dict(row) for row in (doc.get("multi_product_items") or [])]
+	validate_multi_product_configuration(doc)
+	selected_meters = validate_multi_product_base_roll_selection(doc)
+	selection = _parse_base_roll_selection(doc)
+	from smart_edge_custom.manufacturing.grouped_roll import get_base_roll_stock_availability
+	availability = get_base_roll_stock_availability(
+		base_colour_item=doc.get("base_colour_item"),
+		selected_finished_items=[row.get("finished_item") for row in doc.multi_product_items if row.get("finished_item")],
+		company=doc.get("company"),
+		source_warehouse=doc.get("source_warehouse"),
+	)
+	product_previews = []
+	consolidated = {}
+	readiness_issues = []
+	if not doc.get("company"):
+		readiness_issues.append({"finished_item": None, "message": _("Company is required for production readiness.")})
+	if not doc.get("source_warehouse"):
+		readiness_issues.append({"finished_item": None, "message": _("Source Warehouse is required for production readiness.")})
+	for product in selection.get("products") or []:
+		product_doc = frappe._dict(dict(doc))
+		product_doc.finished_item = product["finished_item"]
+		product_config = get_finished_item_configuration(product["finished_item"])
+		for fieldname in (
+			"custom_product_type_design_category", "printing_type", "printing_route",
+			"extrusion_type", "slitting_requirement", "custom_size", "thickness_mm",
+			"width_mm", "weight_factor", "stock_uom", "source_warehouse",
+		):
+			if product_config.get(fieldname) not in (None, ""):
+				product_doc[fieldname] = product_config.get(fieldname)
+		product_doc.base_roll_production_method = EXISTING_BASE_ROLL_METHOD
+		product_doc.production_quantity = product["selected_meters"]
+		product_doc.name = None
+		product_doc.operation_preview = []
+		product_doc.operation_preview_customized = 0
+		product_doc._refresh_route = 1
+		product_doc.base_roll_selection = frappe.as_json({
+			"groups": [
+				row for row in selection.get("product_allocations") or []
+				if row.get("product_row") == product["product_row"]
+			]
+		})
+		try:
+			preview = calculate_bom_preview(product_doc)
+			route_doc, route_warning = resolve_process_route(product_doc)
+			stage_context = _multi_product_stage_context(selection, availability, product["product_row"])
+			downstream_operations, stage_warning = _multi_product_downstream_operations(
+				preview.get("operations") or [], route_doc, stage_context
+			) if route_doc else ([], route_warning or _("No Process Route is configured for this Finished Product."))
+			product_issues = [warning for warning in (route_warning, stage_warning) if warning]
+			if not product["selected_rolls"]:
+				product_issues.append(_("Select at least one Base Roll for this Finished Product."))
+			if product_issues:
+				readiness_issues.extend({"finished_item": product["finished_item"], "message": issue} for issue in product_issues)
+			product_materials = []
+			for material in preview.get("materials") or []:
+				product_materials.append({**material, "finished_item": product["finished_item"], "product_row": product["product_row"]})
+			product_previews.append({
+				**product,
+				"finished_item_name": product_config.get("finished_item_name"),
+				"custom_size": product_config.get("custom_size"),
+				"materials": product_materials,
+				"operations": downstream_operations,
+				"route_summary": preview.get("route_summary") or [],
+				"warnings": preview.get("warnings") or "",
+				"route": preview.get("selected_route"),
+				"starting_operation": downstream_operations[0].get("operation") if downstream_operations else None,
+				"readiness_issues": product_issues,
+			})
+			for material in product_materials:
+				key = (material.get("item_code"), material.get("uom"))
+				row = consolidated.setdefault(key, {
+					"item_code": material.get("item_code"),
+					"uom": material.get("uom"),
+					"total_quantity": 0,
+					"products": [],
+				})
+				row["total_quantity"] += flt(material.get("total_quantity"))
+				row["products"].append({"finished_item": product["finished_item"], "quantity": flt(material.get("total_quantity"))})
+		except Exception as error:
+			message = str(error)
+			readiness_issues.append({"finished_item": product["finished_item"], "message": message})
+			product_previews.append({**product, "materials": [], "operations": [], "route_summary": [], "warnings": message, "readiness_issues": [message], "ready": False})
+	global_readiness_blocked = any(not issue.get("finished_item") for issue in readiness_issues)
+	for product in product_previews:
+		product["ready"] = not global_readiness_blocked and not product.get("readiness_issues") and bool(product.get("selected_rolls"))
+	return {
+		"products": selection.get("products") or [],
+		"product_previews": product_previews,
+		"consolidated_materials": list(consolidated.values()),
+		"consolidated_operations": _multi_product_operation_summary(product_previews),
+		"readiness": {"ready": not readiness_issues and bool(product_previews), "issues": readiness_issues},
+		"stock_summary": {
+			"available_roll_count": availability.get("available_roll_count", 0),
+			"available_meter": availability.get("available_meter", 0),
+			"remaining_roll_count": max(cint(availability.get("available_roll_count")) - cint(selection.get("total_selected_rolls")), 0),
+			"remaining_meter": max(flt(availability.get("available_meter")) - flt(selection.get("total_selected_meters")), 0),
+		},
+		"groups": selection.get("groups") or [],
+		"total_selected_rolls": selection.get("total_selected_rolls", 0),
+		"total_selected_meters": selected_meters,
+		"note": _("Downstream BOM and route requirements remain product-specific and are preview-only in this phase."),
+	}
 
 
 def _route_wip_warehouse(doc, route_operation, movement_type):
@@ -255,7 +696,10 @@ def get_finished_item_configuration(finished_item):
 		"finished_item_name": item.item_name,
 		"item_group": item.item_group,
 		"stock_uom": item.stock_uom,
+		"include_item_in_manufacturing": item.get("include_item_in_manufacturing"),
+		"disabled": item.get("disabled"),
 		"custom_size": size_value,
+		"custom_base_colour": item.get("custom_base_colour"),
 		"base_colour_item": get_base_colour_item_for_finished_item(item),
 		"custom_product_category": item.get("custom_product_category"),
 		"custom_product_type_design_category": item.get("custom_product_type_design_category"),
@@ -394,6 +838,20 @@ def get_valuation_rate(item_code, company=None, warehouse=None):
 def calculate_component_requirements(doc):
 	production_quantity = flt(doc.get("production_quantity"))
 	compound_item = doc.get("compound_item")
+	if uses_existing_base_roll_stock(doc):
+		for fieldname in (
+			"compound_consumption_per_meter",
+			"compound_total_required",
+			"compound_available_qty",
+			"compound_shortage_qty",
+			"shade_consumption_per_meter",
+			"shade_total_required",
+			"shade_available_qty",
+			"shade_shortage_qty",
+		):
+			set_doc_value(doc, fieldname, 0)
+		return []
+
 	validate_prepared_item(compound_item, "Compounds", _("Compound Item"))
 	base_colour_item = doc.get("base_colour_item")
 	validate_prepared_item(base_colour_item, "Base Colour", _("Base Colour Item"))
@@ -457,6 +915,9 @@ def calculate_component_requirements(doc):
 
 
 def calculate_batch_allocations(doc, materials):
+	if uses_existing_base_roll_stock(doc):
+		return {"compound_batch_allocations": [], "shade_batch_allocations": []}
+
 	allocations = {}
 	for component_type, table_field, batch_field, item_code, label in (
 		(
@@ -490,16 +951,14 @@ def calculate_batch_allocations(doc, materials):
 			continue
 
 		batch_weight = get_prepared_component_batch_weight(item_code, label)
-		try:
-			allocations[table_field] = get_fifo_batch_allocations(
-				material.get("item_code"),
-				doc.get("source_warehouse"),
-				batch_count,
-				batch_weight,
-				label,
-			)
-		except InsufficientBatchStockError:
-			allocations[table_field] = []
+		allocations[table_field] = get_fifo_batch_allocations(
+			material.get("item_code"),
+			doc.get("source_warehouse"),
+			batch_count,
+			batch_weight,
+			label,
+			raise_on_shortage=False,
+		)
 
 	return allocations
 
@@ -517,6 +976,8 @@ def allocation_row_as_dict(row):
 
 
 def uses_batch_consumption(doc):
+	if uses_existing_base_roll_stock(doc):
+		return False
 	return bool(
 		validate_batch_count(doc.get("compound_consumption_batches"), "Compound")
 		or validate_batch_count(doc.get("shade_consumption_batches"), "Base Colour / Shade")
@@ -788,11 +1249,25 @@ def get_route_operations(doc, route_doc):
 	warnings = []
 	production_quantity = flt(doc.get("production_quantity"))
 
+	# Once the user customizes the preview, the saved child rows are the
+	# authoritative route for this generator.  Refresh Route is the only
+	# supported way to request replacement with the Process Route default.
+	if doc.get("operation_preview_customized") and not doc.get("_refresh_route"):
+		return normalize_operation_preview_rows(doc, route_doc, production_quantity)
+
+	# Older saved generators may not have the customization marker. Their
+	# persisted operation snapshot is still authoritative; do not rebuild it
+	# from Process Route after rows have been removed or reordered.
+	if doc.get("name") and doc.get("operation_preview") and not doc.get("_refresh_route"):
+		return normalize_operation_preview_rows(doc, route_doc, production_quantity)
+
 	# Existing releases retain their saved operation snapshot and row identities.
-	if doc.get("name") and doc.get("operation_preview") and frappe.db.exists(
+	if doc.get("operation_preview") and not doc.get("_refresh_route") and (
+		uses_existing_base_roll_stock(doc)
+		or (doc.get("name") and frappe.db.exists(
 		"SmartEdge Production Plan Entry",
 		{"final_eb_bom_generator": doc.get("name"), "plan_type": "Final EB", "status": ["!=", "Cancelled"]},
-	):
+		))):
 		return [
 			row.as_dict() if callable(getattr(row, "as_dict", None)) else dict(row)
 			for row in doc.get("operation_preview")
@@ -820,12 +1295,14 @@ def get_route_operations(doc, route_doc):
 			rows.append(
 				{
 					"sequence": route_operation.sequence,
+					"route_operation_reference": route_operation.get("name"),
 					"operation": operation_name,
 					"planning_category": planning_category or "Other",
 					"mandatory": route_operation.mandatory,
 					"stock_movement_type": stock_movement_type,
 					"physical_processing_mode": physical_processing_mode,
 					"wip_warehouse": wip_warehouse,
+					**operation_barcode_receiving_snapshot(operation_name),
 				}
 			)
 			continue
@@ -848,6 +1325,7 @@ def get_route_operations(doc, route_doc):
 		rows.append(
 			{
 				"sequence": route_operation.sequence,
+				"route_operation_reference": route_operation.get("name"),
 				"operation": operation_name,
 				"workstation": workstation,
 				"planning_category": planning_category,
@@ -860,6 +1338,7 @@ def get_route_operations(doc, route_doc):
 				"stock_movement_type": stock_movement_type,
 				"physical_processing_mode": physical_processing_mode,
 				"wip_warehouse": wip_warehouse,
+				**operation_barcode_receiving_snapshot(operation_name),
 				"is_qc": 1 if planning_category == "QC" else 0,
 				"is_printing": 1 if planning_category == "Printing" else 0,
 				"is_slitting": 1 if planning_category == "Slitting" else 0,
@@ -867,6 +1346,68 @@ def get_route_operations(doc, route_doc):
 			}
 		)
 
+	return rows, warnings
+
+
+def normalize_operation_preview_rows(doc, route_doc, production_quantity):
+	"""Recalculate editable operation rows without rebuilding the route.
+
+	The Process Route supplies defaults for matching rows only.  Deleted rows
+	remain deleted and newly-added rows are retained as independent operation
+	selections; no Process Route document is modified.
+	"""
+	route_rows = {
+		(row.get("operation"), row.get("workstation")): row
+		for row in (route_doc.get("operations") or [])
+	}
+	rows = []
+	warnings = []
+	for sequence, source_row in enumerate(doc.get("operation_preview") or [], start=1):
+		row = source_row.as_dict() if callable(getattr(source_row, "as_dict", None)) else dict(source_row)
+		operation_name = row.get("operation")
+		workstation = row.get("workstation")
+		route_row = route_rows.get((operation_name, workstation)) or next(
+			(candidate for candidate in (route_doc.get("operations") or []) if candidate.get("operation") == operation_name),
+			None,
+		)
+		planning_category = row.get("planning_category") or (route_row or {}).get("planning_category") or get_operation_planning_category(operation_name)
+		operation_text = str(operation_name or "")
+		if planning_category != "QC" and ("qc" in operation_text.lower() or "quality" in operation_text.lower()):
+			planning_category = "QC"
+		stock_movement_type = row.get("stock_movement_type") or (route_row or {}).get("stock_movement_type") or "Non-Stock Operation"
+		physical_processing_mode = row.get("physical_processing_mode") or (route_row or {}).get("physical_processing_mode") or "New Operation Batch Transformation"
+		wip_warehouse = row.get("wip_warehouse") or (_route_wip_warehouse(doc, route_row, stock_movement_type) if route_row else None)
+		operation = frappe.db.get_value("Operation", operation_name, ["total_operation_time"], as_dict=True) if operation_name else None
+		standard_time = flt(operation.total_operation_time if operation else 0)
+		if not operation_name or not frappe.db.exists("Operation", operation_name):
+			warnings.append(_("Missing Operation: {0}").format(operation_name or ""))
+		if not workstation or not frappe.db.exists("Workstation", workstation):
+			warnings.append(_("No valid Workstation configured for Operation: {0}").format(operation_name or ""))
+		if not standard_time:
+			warnings.append(_("Standard Time Not Configured for Operation: {0}").format(operation_name or ""))
+		rates = get_workstation_rates(workstation)
+		total_time_mins = standard_time * production_quantity
+		rows.append({
+			**operation_preview_row_payload(row, sequence),
+			"sequence": sequence,
+			"operation": operation_name,
+			"workstation": workstation,
+			"planning_category": planning_category or "Other",
+			"standard_time": standard_time,
+			"time_uom": row.get("time_uom") or "Minutes",
+			"planned_rate": flt(rates.machine_rate) + flt(rates.labour_rate),
+			"machine_cost": flt(rates.machine_rate) * total_time_mins / 60,
+			"labour_cost": flt(rates.labour_rate) * total_time_mins / 60,
+			"mandatory": 1 if row.get("mandatory", 1) else 0,
+			"stock_movement_type": stock_movement_type,
+			"physical_processing_mode": physical_processing_mode,
+			"wip_warehouse": wip_warehouse,
+			**operation_barcode_receiving_snapshot(operation_name),
+			"is_qc": 1 if planning_category == "QC" else 0,
+			"is_printing": 1 if planning_category == "Printing" else 0,
+			"is_slitting": 1 if planning_category == "Slitting" else 0,
+			"is_extrusion": 1 if planning_category == "Extrusion" else 0,
+		})
 	return rows, warnings
 
 
@@ -926,6 +1467,18 @@ def calculate_bom_preview(source):
 	materials = calculate_component_requirements(doc)
 	batch_allocations = calculate_batch_allocations(doc, materials)
 	component_weight = get_component_weight_kg(materials)
+	if uses_existing_base_roll_stock(doc):
+		# Existing rolls already contain the prepared materials.  Keep the
+		# finished-weight calculation meaningful without reconstructing raw
+		# compound/shade consumption or creating material requirements.
+		selected_meters = get_selected_base_roll_meters(doc)
+		# Existing stock is the actual production input. Keep the required
+		# quantity from the Sales Order untouched and derive only the planned
+		# production quantity from selected physical roll meters.
+		set_doc_value(doc, "production_quantity", selected_meters)
+		component_weight = selected_meters * (
+			flt(doc.get("thickness_mm")) * flt(doc.get("width_mm")) * flt(doc.get("weight_factor")) / 1000
+		)
 	weight = calculate_weight(
 		doc.get("thickness_mm"),
 		doc.get("width_mm"),
@@ -960,7 +1513,7 @@ def calculate_bom_preview(source):
 		if flt(doc.get("production_quantity"))
 		else 0
 	)
-	difference = flt(weight["weight_per_meter_kg"]) - component_weight_per_meter
+	difference = 0 if uses_existing_base_roll_stock(doc) else flt(weight["weight_per_meter_kg"]) - component_weight_per_meter
 
 	warnings = []
 	if abs(difference) > MATERIAL_TOLERANCE:
@@ -1113,6 +1666,8 @@ def get_status(doc, difference, materials, missing_consumables, route_warnings):
 		return "Draft"
 	if missing_consumables:
 		return "Draft"
+	if uses_existing_base_roll_stock(doc) and doc.get("finished_item") and doc.get("base_colour_item") and doc.get("selected_route"):
+		return "Ready for Planning"
 	if doc.get("finished_item") and doc.get("compound_item") and doc.get("base_colour_item") and doc.get("selected_route"):
 		return "Ready for Planning"
 	return "Draft"
@@ -1127,57 +1682,247 @@ def get_generator_lifecycle_status(doc):
 	production_status = doc.get("production_status")
 	if production_status in GENERATOR_LIFECYCLE_STATUSES:
 		return production_status
-	if doc.get("status") in GENERATOR_LIFECYCLE_STATUSES:
-		return doc.get("status")
+	status = doc.get("status")
+	if status in GENERATOR_LIFECYCLE_STATUSES:
+		return status
+	if status in {"Material Pending", "Material In Progress"}:
+		return "Draft"
+	if status in {"Ready for Planning", "Planned"}:
+		return status
 	return "Draft"
 
 
 def get_bom_generator_status(production):
-	"""Calculate the visible nine-state status from persisted planning records."""
+	"""Calculate the one overall production status from authoritative records.
+
+	``production_status`` and the material-specific status fields remain internal
+	state.  This resolver is the only source for the user-facing ``status``
+	field, and intentionally derives planning/execution state from the saved
+	route, plan entries and jobs rather than operation names.
+	"""
 	doc = frappe.get_doc("Final EB BOM Generator", production) if isinstance(production, str) else production
-	if doc.get("docstatus") == 2 or get_generator_lifecycle_status(doc) == "Cancelled":
-		return doc.get("status") if doc.get("status") in GENERATOR_VISIBLE_STATUSES else "Material Planning Pending"
-	configured = bool(doc.get("compound_item") and doc.get("base_colour_item")
-		and cint(doc.get("compound_consumption_batches")) > 0
-		and cint(doc.get("shade_consumption_batches")) > 0)
+	if doc.get("docstatus") == 2 or doc.get("status") == "Cancelled" or get_generator_lifecycle_status(doc) == "Cancelled":
+		return "Cancelled"
+
+	children = frappe.get_all(
+		"Final EB BOM Generator",
+		filters={"multi_product_parent": doc.name},
+		pluck="name",
+		order_by="creation asc, name asc",
+		limit_page_length=500,
+	) if doc.name else []
+	if children:
+		return _resolve_multi_product_status(children)
+
+	configured = bool(
+		doc.get("finished_item")
+		and (uses_existing_base_roll_stock(doc) or (doc.get("compound_item") and doc.get("base_colour_item")))
+	)
 	if not configured:
-		return "Material Planning Pending"
-	try:
-		from smart_edge_custom.manufacturing.material_production import build_material_planning_context
-		context = build_material_planning_context(doc, include_planning_details=False)
-	except Exception:
-		context = None
-	if context:
-		if context.get("overall_status") == "Waiting for Raw Material":
-			return "Material Production Pending"
-		if context.get("workflow_status") in {"Material Configuration Pending", "Material Production In Progress", "Material Production Planned"}:
-			return "Material Production Pending"
+		return "Draft"
+
 	try:
 		from smart_edge_custom.manufacturing.planning import get_completed_parent_status, get_mandatory_route_operation_rows, get_route_plan_entries
 		rows = get_mandatory_route_operation_rows(doc.name)
 	except Exception:
 		rows = []
 	if not rows:
-		if context and context.get("workflow_status") in {"Materials Produced", "Stock Available"}:
-			return "Material Ready"
-		return "Material Planning Completed" if context and context.get("overall_status") == "Ready to Plan" else "Material Ready"
-	if get_completed_parent_status(doc.name) == "Completed":
+		try:
+			from smart_edge_custom.manufacturing.material_production import build_material_planning_context
+			context = build_material_planning_context(doc, include_planning_details=False)
+		except Exception:
+			context = None
+		if context and context.get("workflow_status") in {
+			"Ready to Send to Planning", "Materials Produced", "Sent to Planning"
+		}:
+			return "Ready for Planning"
+		if context and context.get("workflow_status") in {"Material Production In Progress", "Material Production Planned"}:
+			return "Material In Progress"
+		return "Material Pending" if context and context.get("overall_status") == "Waiting for Raw Material" else "Draft"
+	route_completed = get_completed_parent_status(doc.name) == "Completed"
+	if route_completed and has_required_final_stock_posting(doc):
 		return "Completed"
 	entries = []
 	for row in rows:
 		entries.extend(get_route_plan_entries(doc.name, row.name) or [])
+	try:
+		from smart_edge_custom.manufacturing.material_production import build_material_planning_context
+		context = build_material_planning_context(doc, include_planning_details=False)
+	except Exception:
+		context = None
 	if not entries:
-		return "Production Planning Pending"
+		if context and context.get("workflow_status") in {"Material Production In Progress", "Material Production Planned"}:
+			return "Material In Progress"
+		if context and (context.get("overall_status") == "Waiting for Raw Material" or context.get("workflow_status") == "Material Configuration Pending"):
+			return "Material Pending"
+		return "Ready for Planning"
 	statuses = {entry.get("status") for entry in entries}
-	jobs = frappe.get_all("SmartEdge Production Job", filters={"plan_entry": ["in", [entry.name for entry in entries]], "status": ["!=", "Cancelled"]}, fields=["status"], limit_page_length=500)
+	jobs = frappe.get_all(
+		"SmartEdge Production Job",
+		filters={"plan_entry": ["in", [entry.name for entry in entries]], "status": ["!=", "Cancelled"]},
+		fields=["status"],
+		limit_page_length=500,
+	)
 	job_statuses = {job.status for job in jobs}
-	if "In Progress" in statuses or "In Progress" in job_statuses or "Paused" in job_statuses:
+	if statuses.intersection({"In Progress", "Completed", "Paused"}) or job_statuses.intersection({"In Progress", "Completed", "Paused"}):
 		return "In Production"
-	if "Completed" in job_statuses or "Completed" in statuses:
+	if context:
+		if context.get("workflow_status") in {"Material Production In Progress", "Material Production Planned"}:
+			return "Material In Progress"
+		if context.get("overall_status") == "Waiting for Raw Material" or context.get("workflow_status") == "Material Configuration Pending":
+			return "Material Pending"
+	if statuses and statuses.issubset({"Planned"}):
+		return "Planned"
+	if "Planned" in statuses:
+		return "Partially Planned"
+	return "Ready for Planning"
+
+
+def has_required_final_stock_posting(doc):
+	"""Return whether the configured posting mode has a valid final posting."""
+	if doc.get("stock_posting_mode") == LEGACY_NON_STOCK:
+		return True
+	stock_entry = doc.get("final_manufacturing_stock_entry")
+	posted_qty = flt(doc.get("final_stock_posted_qty"))
+	if not doc.get("finished_item"):
+		return False
+	if not stock_entry or posted_qty <= 0:
+		# Physical-WIP routes post one submitted receipt per packed roll and
+		# therefore legitimately have no single generator-level Stock Entry link.
+		# Validate that authoritative terminal-job/roll receipts cover the full
+		# accepted quantity before treating the production as complete.
+		return bool(get_verified_final_stock_posted_qty(doc) > 0)
+	entry = frappe.db.get_value(
+		"Stock Entry",
+		stock_entry,
+		["docstatus", "purpose", "company"],
+		as_dict=True,
+	)
+	if (
+		not entry
+		or cint(entry.docstatus) != 1
+		or entry.purpose != "Manufacture"
+		or (doc.get("company") and entry.company != doc.company)
+	):
+		return False
+	finished_qty = sum(
+		flt(row.qty)
+		for row in frappe.get_all(
+			"Stock Entry Detail",
+			filters={
+				"parent": stock_entry,
+				"parenttype": "Stock Entry",
+				"item_code": doc.finished_item,
+				"is_finished_item": 1,
+			},
+			fields=["qty"],
+			limit_page_length=100,
+		)
+	)
+	return abs(finished_qty - posted_qty) <= PRODUCTION_QUANTITY_TOLERANCE
+
+
+def get_verified_final_stock_posted_qty(doc):
+	"""Return verified terminal-operation stock quantity without creating stock.
+
+	This is deliberately evidence-based: a completed job quantity is accepted
+	only when its submitted manufacturing entry or its submitted physical-roll
+	receipts can be tied to that terminal job and finished item.
+	"""
+	if isinstance(doc, str):
+		doc = frappe.get_doc("Final EB BOM Generator", doc)
+	if doc.get("stock_posting_mode") == LEGACY_NON_STOCK or not doc.get("finished_item"):
+		return 0.0
+	try:
+		from smart_edge_custom.manufacturing.planning import get_final_finished_jobs
+		jobs = get_final_finished_jobs(doc.name)
+	except Exception:
+		return 0.0
+	if not jobs:
+		return 0.0
+	total = 0.0
+	for job in jobs:
+		posted_qty = flt(job.get("stock_posted_qty"))
+		if posted_qty <= 0:
+			return 0.0
+		if job.get("manufacturing_stock_entry"):
+			entry = frappe.db.get_value(
+				"Stock Entry",
+				job.manufacturing_stock_entry,
+				["docstatus", "purpose"],
+				as_dict=True,
+			)
+			if not entry or cint(entry.docstatus) != 1:
+				return 0.0
+			finished_qty = sum(
+				flt(row.qty)
+				for row in frappe.get_all(
+					"Stock Entry Detail",
+					filters={
+						"parent": job.manufacturing_stock_entry,
+						"parenttype": "Stock Entry",
+						"item_code": doc.finished_item,
+						"is_finished_item": 1,
+					},
+					fields=["qty"],
+				)
+			)
+			if abs(finished_qty - posted_qty) > PRODUCTION_QUANTITY_TOLERANCE:
+				return 0.0
+		else:
+			# Physical packing receipts are tied to the terminal job by packing_job
+			# and to the stock transaction by its existing immutable remark.
+			rolls = frappe.get_all(
+				"SmartEdge Roll",
+				filters={
+					"packing_job": job.name,
+					"qc_status": "Passed",
+					"process_status": "Packed",
+					"packing_status": "Packed",
+				},
+				fields=["name", "current_meter_quantity"],
+				limit_page_length=1000,
+			)
+			if not rolls:
+				return 0.0
+			roll_qty = 0.0
+			for roll in rolls:
+				entry = frappe.db.get_value(
+					"Stock Entry",
+					{"remarks": f"SmartEdge physical Packing roll {roll.name}", "docstatus": 1},
+					["name"],
+				)
+				if not entry:
+					return 0.0
+				roll_qty += flt(roll.current_meter_quantity)
+			if abs(roll_qty - posted_qty) > PRODUCTION_QUANTITY_TOLERANCE:
+				return 0.0
+		total += posted_qty
+	return total
+
+
+def _resolve_multi_product_status(children):
+	"""Aggregate child production states without creating parent transactions."""
+	statuses = [get_bom_generator_status(name) for name in children]
+	if statuses and all(status == "Completed" for status in statuses):
+		return "Completed"
+	if any(status == "Cancelled" for status in statuses) and all(status == "Cancelled" for status in statuses):
+		return "Cancelled"
+	if any(status == "In Production" for status in statuses):
 		return "In Production"
-	if statuses == {"Planned"}:
-		return "Fully Planned"
-	return "Partially Planned"
+	if any(status == "Completed" for status in statuses):
+		return "In Production"
+	if any(status == "Material In Progress" for status in statuses):
+		return "Material In Progress"
+	if any(status == "Material Pending" for status in statuses):
+		return "Material Pending"
+	if all(status == "Planned" for status in statuses):
+		return "Planned"
+	if any(status in {"Planned", "Partially Planned"} for status in statuses):
+		return "Partially Planned"
+	if all(status == "Ready for Planning" for status in statuses):
+		return "Ready for Planning"
+	return "Draft"
 
 
 def get_route_summary(doc, route_doc):
@@ -1237,8 +1982,8 @@ def apply_preview_to_doc(doc, preview):
 		doc.append("additional_costs", row)
 
 	doc.set("operation_preview", [])
-	for row in preview.get("operations") or []:
-		doc.append("operation_preview", row)
+	for sequence, row in enumerate(preview.get("operations") or [], start=1):
+		doc.append("operation_preview", operation_preview_row_payload(row, sequence))
 
 	for table_field in ("compound_batch_allocations", "shade_batch_allocations"):
 		if not doc.meta.has_field(table_field):
@@ -1257,10 +2002,11 @@ def validate_ready_for_planning(doc):
 	required = {
 		"finished_item": _("Finished Product Item"),
 		"company": _("Company"),
-		"compound_item": _("Compound Item"),
 		"base_colour_item": _("Base Colour Item"),
 		"extrusion_type": _("Extrusion Type"),
 	}
+	if not uses_existing_base_roll_stock(doc):
+		required["compound_item"] = _("Compound Item")
 	for fieldname, label in required.items():
 		if not doc.get(fieldname):
 			frappe.throw(_("{0} is required.").format(label))
@@ -1270,19 +2016,22 @@ def validate_ready_for_planning(doc):
 	):
 		if flt(doc.get(fieldname)) < 0:
 			frappe.throw(_("{0} cannot be negative.").format(label))
-	for fieldname, label in (
-		("compound_consumption_batches", _("Compound Consumption in Batches")),
-		("shade_consumption_batches", _("Shade Consumption in Batches")),
-	):
-		validate_batch_count(doc.get(fieldname), label)
+	if not uses_existing_base_roll_stock(doc):
+		for fieldname, label in (
+			("compound_consumption_batches", _("Compound Consumption in Batches")),
+			("shade_consumption_batches", _("Shade Consumption in Batches")),
+		):
+			validate_batch_count(doc.get(fieldname), label)
 
 	if doc.get("printing_type") != "Solid" and not doc.get("printing_route"):
 		frappe.throw(_("Printing Route must be selected for printed products."))
 
 	if not preview.get("selected_route"):
 		frappe.throw(preview.get("warnings") or _("No manufacturing route configured for this combination."))
+	if not (doc.get("operation_preview") or []):
+		frappe.throw(_("Add at least one operation before sending to planning."))
 
-	if abs(flt(doc.material_weight_difference_kg_per_meter)) > MATERIAL_TOLERANCE and not doc.allow_weight_mismatch:
+	if not uses_existing_base_roll_stock(doc) and abs(flt(doc.material_weight_difference_kg_per_meter)) > MATERIAL_TOLERANCE and not doc.allow_weight_mismatch:
 		frappe.throw(_("Material weight mismatch must be corrected or acknowledged before sending to planning."))
 
 	for row in doc.get("operation_preview") or []:
@@ -1301,7 +2050,8 @@ def validate_ready_for_planning(doc):
 	if not doc.get("additional_costs"):
 		frappe.throw(_("No SmartEdge Cost Heads are configured for the selected route."))
 
-	validate_material_availability_for_release(doc, preview.get("materials"))
+	if not uses_existing_base_roll_stock(doc):
+		validate_material_availability_for_release(doc, preview.get("materials"))
 	validate_stock_posting_mode(doc, for_planning=True)
 
 	return preview
@@ -1523,9 +2273,235 @@ def validate_material_availability_for_release(doc, materials):
 		throw_material_shortages(uncovered)
 
 
-def send_generator_to_planning(doc):
+def _multi_product_release_children(parent_name):
+	return frappe.get_all(
+		"Final EB BOM Generator",
+		filters={"multi_product_parent": parent_name},
+		fields=["name", "multi_product_product_row", "production_status", "status"],
+		order_by="creation asc, name asc",
+		limit_page_length=500,
+	)
+
+
+def _multi_product_roll_requests(selection):
+	requests = []
+	for row in selection.get("product_allocations") or []:
+		count = cint(row.get("selected_roll_count"))
+		if count > 0:
+			requests.append({
+				"product_row": str(row.get("product_row") or row.get("finished_item")),
+				"finished_item": row.get("finished_item"),
+				"roll_length": flt(row.get("roll_length")),
+				"count": count,
+			})
+	return sorted(requests, key=lambda row: (row["count"], row["product_row"], row["roll_length"]))
+
+
+def _assign_multi_product_rolls(selection, availability):
+	"""Assign distinct physical Rolls deterministically from shared length pools."""
+	pools = {
+		flt(group.get("roll_size_meter")): sorted(
+			group.get("eligible_rolls") or [],
+			key=lambda roll: (flt(roll.get("meter")), roll.get("name") or ""),
+		)
+		for group in availability.get("groups") or []
+	}
+	assignments = {}
+	for request in _multi_product_roll_requests(selection):
+		candidates = pools.get(request["roll_length"], [])
+		if len(candidates) < request["count"]:
+			frappe.throw(
+				_("Only {0} physical Roll(s) remain available at {1} meters for Finished Product {2}.").format(
+					len(candidates), cint(request["roll_length"]), request["finished_item"]
+				)
+			)
+		chosen = candidates[:request["count"]]
+		pools[request["roll_length"]] = candidates[request["count"]:]
+		assignments.setdefault(request["product_row"], []).extend(chosen)
+	return assignments
+
+
+def _lock_multi_product_rolls(assignments, doc, availability):
+	"""Revalidate the exact physical assignment after acquiring row locks."""
+	roll_names = sorted({roll.get("name") for rolls in assignments.values() for roll in rolls if roll.get("name")})
+	if not roll_names:
+		frappe.throw(_("No physical Base Rolls were assigned to the selected Finished Products."))
+	locked = frappe.db.sql(
+		"""
+		select name, finished_item, current_meter_quantity, qc_status, process_status,
+		       packing_status, current_roll_group, reserved_for_plan_entry,
+		       current_warehouse, source_warehouse, source_production_job,
+		       source_plan_entry, current_route_operation_reference, current_operation,
+		       source_batch, operation_output_identity, roll_sequence, creation
+		from `tabSmartEdge Roll`
+		where name in %(names)s
+		order by name asc
+		for update
+		""",
+		{"names": tuple(roll_names)},
+		as_dict=True,
+	)
+	by_name = {row.name: row for row in locked}
+	eligible_names = {
+		roll.get("name")
+		for group in availability.get("groups") or []
+		for roll in group.get("eligible_rolls") or []
+	}
+	job_names = {row.get("source_production_job") for row in locked if row.get("source_production_job")}
+	job_companies = {
+		row.name: row.company
+		for row in frappe.get_all(
+			"SmartEdge Production Job",
+			filters={"name": ["in", list(job_names)]} if job_names else {"name": ""},
+			fields=["name", "company"],
+		)
+	}
+	for product_row, rolls in assignments.items():
+		for roll in rolls:
+			name = roll.get("name")
+			current = by_name.get(name)
+			if (
+				not current
+				or name not in eligible_names
+				or current.reserved_for_plan_entry
+				or current.qc_status != "Passed"
+				or current.process_status != "Available for Packing"
+				or current.packing_status != "Available"
+				or not current.current_roll_group
+				or flt(current.current_meter_quantity) != flt(roll.get("meter"))
+				or (doc.get("source_warehouse") and (current.current_warehouse or current.source_warehouse) != doc.source_warehouse)
+				or (doc.get("company") and job_companies.get(current.source_production_job) != doc.company)
+			):
+				frappe.throw(
+					_("Base Roll {0} is no longer eligible for this multi-product release. Refresh availability and try again.").format(name or _("unknown"))
+				)
+	return by_name
+
+
+def _build_multi_product_child(parent, product, product_preview, rolls):
+	child = frappe.new_doc("Final EB BOM Generator")
+	for fieldname in (
+		"company", "base_colour_item", "source_warehouse", "stock_posting_mode",
+		"priority", "printing_type", "printing_route", "extrusion_type",
+		"slitting_requirement", "custom_product_type_design_category",
+	):
+		if child.meta.has_field(fieldname):
+			child.set(fieldname, parent.get(fieldname))
+	config = get_finished_item_configuration(product["finished_item"])
+	for fieldname in ("finished_item", "finished_item_name", "custom_size", "thickness_mm", "width_mm", "weight_factor", "stock_uom"):
+		if child.meta.has_field(fieldname):
+			child.set(fieldname, config.get(fieldname) if fieldname != "finished_item" else product["finished_item"])
+	child.base_roll_production_method = EXISTING_BASE_ROLL_METHOD
+	child.production_quantity = flt(product.get("selected_meters"))
+	child.required_production_quantity = flt(product.get("selected_meters"))
+	child.total_eb_weight_kg = flt(product.get("input_weight_kg"))
+	child.operation_preview_customized = 1
+	child.multi_product_parent = parent.name
+	child.multi_product_product_row = product.get("product_row")
+	child.status = "Ready for Planning"
+	# Physical WIP mode is immutable after activity begins. Insert the child in
+	# Draft so the new-document guard does not mistake its target planning state
+	# for historical activity, then persist the planning state after it has a
+	# database identity.
+	child.production_status = "Draft"
+	child.base_roll_selection = frappe.as_json({
+		"version": 2,
+		"method": EXISTING_BASE_ROLL_METHOD,
+		"groups": [
+			{
+				"roll_length": length,
+				"selected_roll_count": sum(1 for roll in rolls if flt(roll.get("meter")) == length),
+				"selected_meters": sum(flt(roll.get("meter")) for roll in rolls if flt(roll.get("meter")) == length) * 1,
+			}
+			for length in sorted({flt(roll.get("meter")) for roll in rolls})
+		],
+		"total_selected_rolls": len(rolls),
+		"total_selected_meters": sum(flt(roll.get("meter")) for roll in rolls),
+		"assigned_rolls": [{**roll, "product_row": product.get("product_row")} for roll in rolls],
+	})
+	for operation in product_preview.get("operations") or []:
+		child.append("operation_preview", operation_preview_row_payload(operation, len(child.operation_preview) + 1))
+	child.insert(ignore_permissions=True)
+	child.production_status = "Ready for Planning"
+	child.save(ignore_permissions=True)
+	return child
+
+
+def _reserve_multi_product_rolls(assignments, entry_by_product):
+	for product_row, rolls in assignments.items():
+		entry_name = entry_by_product[product_row]
+		for roll in rolls:
+			frappe.db.set_value("SmartEdge Roll", roll["name"], "reserved_for_plan_entry", entry_name, update_modified=False)
+
+
+def _send_multi_product_to_planning(doc):
+	if not frappe.conf.get("smartedge_enable_multi_product_release"):
+		frappe.throw(
+			_("Multi-product Base Roll release is implemented but remains disabled until isolated transactional verification is approved."),
+			title=_("Multi-Product Release Safeguard"),
+		)
 	lock_generator_for_planning(doc.name)
 	doc.reload()
+	children = _multi_product_release_children(doc.name)
+	if children:
+		if all(row.get("release_status") == "Released" for row in doc.get("multi_product_items") or []) and all(row.production_status != "Cancelled" for row in children):
+			return {"status": doc.status, "already_sent": True, "generated_productions": [row.name for row in children]}
+		frappe.throw(_("A partial multi-product release already exists. Reconcile it before retrying."))
+	preview = calculate_multi_product_preview(doc.as_dict())
+	if not preview.get("readiness", {}).get("ready"):
+		frappe.throw(_("Multi-product release is not ready: {0}").format("; ".join(str(row.get("message")) for row in preview.get("readiness", {}).get("issues") or [])))
+	validate_multi_product_configuration(doc)
+	validate_multi_product_base_roll_selection(doc)
+	from smart_edge_custom.manufacturing.grouped_roll import get_base_roll_stock_availability
+	availability = get_base_roll_stock_availability(
+		base_colour_item=doc.get("base_colour_item"),
+		selected_finished_items=[row.get("finished_item") for row in doc.get("multi_product_items") or []],
+		company=doc.get("company"), source_warehouse=doc.get("source_warehouse"),
+	)
+	selection = _parse_base_roll_selection(doc)
+	assignments = _assign_multi_product_rolls(selection, availability)
+	_lock_multi_product_rolls(assignments, doc, availability)
+	preview_by_row = {str(row.get("product_row")): row for row in preview.get("product_previews") or []}
+	products_by_row = {str(row.get("product_row")): row for row in selection.get("products") or []}
+	generated = []
+	generated_by_row = {}
+	entries_by_product = {}
+	for product_row in sorted(assignments):
+		product = products_by_row[product_row]
+		child = _build_multi_product_child(doc, product, preview_by_row[product_row], assignments[product_row])
+		entries = create_planning_entries(child)
+		if not entries:
+			frappe.throw(_("No planning operations were generated for Finished Product {0}.").format(product["finished_item"]))
+		entries_by_product[product_row] = entries[0]
+		generated.append(child.name)
+		generated_by_row[product_row] = child.name
+	for row in doc.get("multi_product_items") or []:
+		row_key = str(row.get("name") or row.get("finished_item"))
+		if row_key in entries_by_product:
+			row.linked_production = generated_by_row[row_key]
+			row.release_status = "Released"
+			row.release_plan_entries = frappe.as_json([entries_by_product[row_key]])
+	doc.production_status = "Planned"
+	doc.status = "Planned"
+	doc.save(ignore_permissions=True)
+	# Persist the parent release map before setting roll reservations.  The
+	# parent validation intentionally checks the still-unreserved availability;
+	# the entire request remains one transaction so a reservation failure rolls
+	# this parent and all generated children back together.
+	_reserve_multi_product_rolls(assignments, entries_by_product)
+	return {"status": doc.status, "already_sent": False, "generated_productions": generated}
+
+
+def send_generator_to_planning(doc):
+	if uses_multiple_base_roll_stock(doc):
+		return _send_multi_product_to_planning(doc)
+	lock_generator_for_planning(doc.name)
+	doc.reload()
+	if uses_existing_base_roll_stock(doc):
+		# The browser normally persists this during preview, but enforce the
+		# invariant server-side as well so a stale form cannot send zero quantity.
+		validate_existing_base_roll_selection(doc)
+		set_doc_value(doc, "production_quantity", get_selected_base_roll_meters(doc))
 	validate_production_quantity_requirement(doc)
 	existing_entries = get_existing_final_planning_entries(doc.name)
 	if existing_entries:
@@ -1537,12 +2513,21 @@ def send_generator_to_planning(doc):
 			"message": ALREADY_SENT_TO_PLANNING_MESSAGE,
 		}
 
+	validate_existing_base_roll_selection(doc)
+	validate_existing_base_roll_release_scope(doc)
 	preview = validate_ready_for_planning(doc)
 	doc.production_status = "Ready for Planning"
 	doc.save()
 	entries = create_planning_entries(doc)
-	from smart_edge_custom.manufacturing.material_production import refresh_material_readiness
-	refresh_material_readiness(doc.name)
+	if uses_existing_base_roll_stock(doc):
+		from smart_edge_custom.manufacturing.grouped_roll import reserve_existing_base_rolls
+		first_entry = entries[0] if entries else None
+		if not first_entry:
+			frappe.throw(_("The selected existing Base Rolls require at least one operation to be planned."))
+		selection = frappe.parse_json(doc.get("base_roll_selection") or "{}")
+		reserve_existing_base_rolls(first_entry, selection)
+	from smart_edge_custom.manufacturing.planning import update_generator_planning_status
+	update_generator_planning_status(doc.name)
 	return {"status": doc.status, "entries": entries, "already_sent": False, **preview}
 
 
@@ -1606,10 +2591,19 @@ def create_planning_entries(doc):
 
 		entry = frappe.new_doc("SmartEdge Production Plan Entry")
 		entry.final_eb_bom_generator = doc.name
+		if entry.meta.has_field("base_roll_selection"):
+			entry.base_roll_selection = doc.get("base_roll_selection")
 		entry.plan_type = "Final EB"
 		entry.bom_no = doc.get("finished_bom")
 		entry.operation_row = operation.name
 		entry.operation = operation.operation
+		from smart_edge_custom.manufacturing.barcode import get_operation_barcode_receiving_snapshot
+		# New releases always snapshot the Operation Master value. There is
+		# intentionally no Generator-level or site-level fallback here.
+		barcode_snapshot = get_operation_barcode_receiving_snapshot(operation.operation)
+		entry.barcode_receiving_enabled = barcode_snapshot["barcode_receiving_enabled"]
+		entry.barcode_receiving_config_source = barcode_snapshot["barcode_receiving_config_source"]
+		entry.barcode_receiving_config_version = barcode_snapshot["barcode_receiving_config_version"]
 		entry.workstation = operation.workstation
 		entry.planning_category = operation.planning_category or "Other"
 		entry.stock_movement_type = operation.get("stock_movement_type") or "Non-Stock Operation"
@@ -1625,6 +2619,137 @@ def create_planning_entries(doc):
 		entries.append(entry.name)
 
 	return entries
+
+
+def validate_existing_base_roll_selection(doc):
+	"""Validate the saved, informational Base Roll choice before release.
+
+	The browser validates the same values for immediate feedback, but planning
+	release must also validate the persisted selection because a client request
+	can be replayed or edited outside the form.  This check is deliberately
+	read-only: it does not reserve, allocate, consume, or otherwise mutate rolls.
+	"""
+	if not uses_existing_base_roll_stock(doc):
+		return
+
+	try:
+		selection = frappe.parse_json(doc.get("base_roll_selection") or "{}")
+	except (TypeError, ValueError):
+		frappe.throw(_("Base Roll selection is invalid. Refresh the stock availability and try again."))
+
+	rows = selection.get("groups") or []
+	if not rows:
+		frappe.throw(_("Select at least one compatible Base Roll before using existing stock."))
+	assigned_rolls = selection.get("assigned_rolls") or []
+	if assigned_rolls:
+		# Multi-product children carry the authoritative physical assignment.
+		# Re-running the single-product size lookup here would reject valid shared
+		# pools when the child Finished Product has a different Size. Validate the
+		# locked physical rolls directly instead of re-filtering by that size.
+		names = [str(row.get("name")) for row in assigned_rolls if row.get("name")]
+		if len(names) != len(set(names)):
+			frappe.throw(_("Base Roll selection contains duplicate physical Rolls."))
+		locked_rolls = frappe.get_all(
+			"SmartEdge Roll",
+			filters={"name": ["in", names]},
+			fields=["name", "current_meter_quantity", "qc_status", "process_status", "packing_status", "current_roll_group", "reserved_for_plan_entry", "current_warehouse", "source_warehouse"],
+		)
+		by_name = {row.name: row for row in locked_rolls}
+		if len(by_name) != len(names):
+			frappe.throw(_("One or more selected Base Rolls no longer exist."))
+		for selected in assigned_rolls:
+			roll = by_name[selected["name"]]
+			if (
+				roll.reserved_for_plan_entry
+				or roll.qc_status != "Passed"
+				or roll.process_status != "Available for Packing"
+				or roll.packing_status != "Available"
+				or not roll.current_roll_group
+				or flt(roll.current_meter_quantity) != flt(selected.get("meter"))
+				or (doc.get("source_warehouse") and (roll.current_warehouse or roll.source_warehouse) != doc.source_warehouse)
+			):
+				frappe.throw(_("Base Roll {0} is no longer available for this release.").format(selected["name"]))
+		selection["groups"] = [
+			{
+				"roll_length": flt(row.get("roll_length")),
+				"selected_roll_count": sum(1 for selected in assigned_rolls if flt(selected.get("meter")) == flt(row.get("roll_length"))),
+				"selected_meters": sum(flt(selected.get("meter")) for selected in assigned_rolls if flt(selected.get("meter")) == flt(row.get("roll_length"))),
+			}
+			for row in rows
+		]
+		selection["total_selected_rolls"] = len(assigned_rolls)
+		selection["total_selected_meters"] = sum(flt(row.get("meter")) for row in assigned_rolls)
+		doc.set("base_roll_selection", frappe.as_json(selection))
+		return selection["total_selected_meters"]
+
+	from smart_edge_custom.manufacturing.grouped_roll import get_base_roll_stock_availability
+
+	availability = get_base_roll_stock_availability(
+		custom_size=doc.get("custom_size"),
+		base_colour_item=doc.get("base_colour_item"),
+	)
+	available_groups = {flt(row.get("roll_size_meter")): row for row in availability.get("groups") or []}
+	legacy_group_lengths = {
+		source["name"]: flt(group.get("roll_size_meter"))
+		for group in availability.get("groups") or []
+		for source in group.get("source_groups") or []
+	}
+	normalized_rows = []
+	seen_lengths = set()
+	for row in rows:
+		roll_length = flt(row.get("roll_length")) or legacy_group_lengths.get(row.get("roll_group"), 0)
+		count = row.get("selected_roll_count")
+		try:
+			count = int(count)
+		except (TypeError, ValueError):
+			count = -1
+		group = available_groups.get(roll_length)
+		selected_meters = flt(row.get("selected_meters"))
+		if (
+			roll_length in seen_lengths
+			or not group
+			or count < 0
+			or count > cint(group.get("available_roll_count"))
+			or abs(selected_meters - (count * flt(group.get("roll_size_meter")))) > 0.000001
+			or abs(roll_length - flt(group.get("roll_size_meter"))) > 0.000001
+		):
+			frappe.throw(
+				_("Base Roll selection for length {0} is no longer available. Refresh the stock check and try again.").format(
+					roll_length or _("an unknown length")
+				)
+			)
+		seen_lengths.add(roll_length)
+		normalized_rows.append({
+			"roll_length": roll_length,
+			"selected_roll_count": count,
+			"selected_meters": count * roll_length,
+		})
+
+	selection["groups"] = normalized_rows
+	selection["total_selected_rolls"] = sum(row["selected_roll_count"] for row in normalized_rows)
+	selection["total_selected_meters"] = sum(row["selected_meters"] for row in normalized_rows)
+	doc.set("base_roll_selection", frappe.as_json(selection))
+
+	selected_meters = get_selected_base_roll_meters(doc)
+	if selected_meters <= 0:
+		frappe.throw(_("Selected Base Roll production meters must be greater than zero."))
+
+
+def validate_existing_base_roll_release_scope(doc):
+	"""Do not release an under-covered Sales Order as fully existing stock."""
+	if not uses_existing_base_roll_stock(doc):
+		return
+	required = flt(doc.get("required_production_quantity"))
+	if not required:
+		return
+	selected = get_selected_base_roll_meters(doc)
+	if selected + PRODUCTION_QUANTITY_TOLERANCE < required:
+		frappe.throw(
+			_(
+				"Selected Base Roll quantity ({0}) is below the required production quantity ({1}). "
+				"Plan the remaining quantity as fresh production before sending this record to planning."
+			).format(flt(selected, 3), flt(required, 3))
+		)
 
 
 @frappe.whitelist()

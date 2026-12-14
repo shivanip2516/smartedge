@@ -394,15 +394,23 @@ def _create_completed_operation_lot(job, entry, production, input_lot):
 	lot.unusable_scrap = flt(job.unusable_scrap)
 	lot.input_production_lot = input_lot
 	lot.work_order = entry.work_order
-	from smart_edge_custom.manufacturing.barcode import assign_output_identity
-	assign_output_identity(
-		lot,
-		item_code=production.finished_item,
-		quantity=produced_qty,
-		uom=production.stock_uom,
-		operation_output_identity=f"{job.name}:{entry.get('operation_row') or entry.name}:OUTPUT",
-		precision=6,
-	)
+	operation_output_identity = f"{job.name}:{entry.get('operation_row') or entry.name}:OUTPUT"
+	from smart_edge_custom.manufacturing.barcode import assign_output_identity, make_production_lot_business_barcode
+	if is_meter_uom(production.stock_uom) and job.final_eb_bom_generator:
+		lot.business_barcode = make_production_lot_business_barcode(
+			production.finished_item, produced_qty, production.stock_uom, job.final_eb_bom_generator,
+			operation=job.operation, operation_output_identity=operation_output_identity,
+		)
+		lot.operation_output_identity = operation_output_identity
+	else:
+		assign_output_identity(
+			lot,
+			item_code=production.finished_item,
+			quantity=produced_qty,
+			uom=production.stock_uom,
+			operation_output_identity=operation_output_identity,
+			precision=6,
+		)
 	lot.insert(ignore_permissions=True)
 	lot.physical_output_id = lot.name
 	lot.save(ignore_permissions=True)

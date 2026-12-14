@@ -83,6 +83,29 @@ class TestMaterialReceiving(unittest.TestCase):
 			{"status": "Cancelled", "production_job": None}, update_modified=False,
 		)
 
+	def test_direct_existing_roll_reservation_regroups_after_non_packing_completion(self):
+		from smart_edge_custom.manufacturing import material_allocation
+
+		with patch.object(material_allocation, "_allocation_rows", return_value=[]), \
+			patch.object(material_allocation.frappe.db, "get_value", return_value="Offline Printing"), \
+			patch.object(material_allocation.frappe, "get_all", return_value=["SE-ROLL-1"]), \
+			patch("smart_edge_custom.manufacturing.grouped_roll.regroup_rolls_after_operation") as regroup:
+			result = mark_allocations_consumed("OFP-PLAN", "OFP-JOB")
+
+		self.assertEqual(result, [])
+		regroup.assert_called_once_with("OFP-JOB", "OFP-PLAN", roll_outputs=None)
+
+	def test_direct_roll_reservation_does_not_regroup_packing_completion(self):
+		from smart_edge_custom.manufacturing import material_allocation
+
+		with patch.object(material_allocation, "_allocation_rows", return_value=[]), \
+			patch.object(material_allocation.frappe.db, "get_value", return_value="Packing"), \
+			patch.object(material_allocation.frappe, "get_all", return_value=["SE-ROLL-1"]), \
+			patch("smart_edge_custom.manufacturing.grouped_roll.regroup_rolls_after_operation") as regroup:
+			mark_allocations_consumed("PACK-PLAN", "PACK-JOB")
+
+		regroup.assert_not_called()
+
 	def test_roll_receipt_quantity_deduplicates_continuation_lineage(self):
 		"""The same physical roll visible through two plan ancestors counts once."""
 		rows = [

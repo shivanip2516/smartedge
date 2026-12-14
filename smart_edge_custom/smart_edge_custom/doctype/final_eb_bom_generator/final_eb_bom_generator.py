@@ -8,9 +8,14 @@ from smart_edge_custom.manufacturing.final_bom_generator import (
 	apply_preview_to_doc,
 	calculate_bom_preview,
 	get_generator_lifecycle_status,
+	validate_existing_base_roll_selection,
 	send_generator_to_planning,
 	validate_stock_posting_mode,
 	validate_prepared_item,
+	uses_existing_base_roll_stock,
+	uses_multiple_base_roll_stock,
+	validate_multi_product_configuration,
+	validate_multi_product_base_roll_selection,
 )
 
 
@@ -32,11 +37,18 @@ class FinalEBBOMGenerator(Document):
 
 	def validate(self):
 		validate_stock_posting_mode(self)
-		self.validate_barcode_receiving_mode()
 		self.priority = self.priority or "Normal"
+		if uses_multiple_base_roll_stock(self):
+			validate_multi_product_configuration(self)
+			selected_meters = validate_multi_product_base_roll_selection(self)
+			self.production_quantity = selected_meters
+			return
 		self.validate_initial_material_configuration()
-		validate_prepared_item(self.compound_item, "Compounds", _("Compound Item"))
+		if not uses_existing_base_roll_stock(self):
+			validate_prepared_item(self.compound_item, "Compounds", _("Compound Item"))
 		validate_prepared_item(self.base_colour_item, "Base Colour", _("Base Colour Item"))
+		if uses_existing_base_roll_stock(self):
+			validate_existing_base_roll_selection(self)
 		apply_item_configuration_defaults(self)
 		apply_process_defaults(self)
 		from smart_edge_custom.manufacturing.quantity import is_meter_uom, round_meter_quantity
@@ -46,19 +58,26 @@ class FinalEBBOMGenerator(Document):
 			self.source_warehouse = get_default_source_warehouse(self.finished_item, self.company)
 
 		if self.finished_item:
+			preserved_operation_preview = None
+			if self.get("operation_preview_customized") and self.get("operation_preview") and not self.get("_refresh_route"):
+				preserved_operation_preview = [row.as_dict() for row in self.get("operation_preview")]
 			preview = calculate_bom_preview(self.as_dict())
 			apply_preview_to_doc(self, preview)
-
-	def validate_barcode_receiving_mode(self):
-		"""Lock the opt-in mode after the generator is released for planning."""
-		if self.is_new() or not self.has_value_changed("barcode_receiving_mode"):
-			return
-		if get_generator_lifecycle_status(self) not in (None, "", "Draft"):
-			frappe.throw(_("Barcode Receiving Mode is locked after production planning release."))
+			if preserved_operation_preview is not None:
+				self.set("operation_preview", [])
+				for row in preserved_operation_preview:
+					self.append("operation_preview", row)
+			for sequence, row in enumerate(self.get("operation_preview") or [], start=1):
+				row.sequence = sequence
+			# Persist the route-snapshot invariant for existing documents. This
+			# repairs older records whose client-side remove/add event never saved
+			# the customization marker, without rebuilding their operation rows.
+			if not self.is_new() and self.get("operation_preview") and not self.get("_refresh_route"):
+				self.operation_preview_customized = 1
 
 	def validate_initial_material_configuration(self):
 		"""Keep manual creation strict while allowing Sales Order plans to start unconfigured."""
-		if self.sales_order:
+		if self.sales_order or uses_existing_base_roll_stock(self):
 			return
 
 		for fieldname, label in (
@@ -69,12 +88,9 @@ class FinalEBBOMGenerator(Document):
 				frappe.throw(_("{0} is required.").format(label))
 
 	def on_update(self):
-		from smart_edge_custom.manufacturing.material_production import refresh_material_readiness
-		from smart_edge_custom.manufacturing.final_bom_generator import get_bom_generator_status
-		from smart_edge_custom.manufacturing.planning import set_generator_status
+		from smart_edge_custom.manufacturing.planning import update_generator_planning_status
 
-		refresh_material_readiness(self.name)
-		set_generator_status(self.name, get_bom_generator_status(self))
+		update_generator_planning_status(self.name)
 		if self.has_value_changed("priority"):
 			sync_planning_priority(self.name, self.priority)
 

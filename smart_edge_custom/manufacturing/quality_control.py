@@ -137,6 +137,31 @@ def _source_details(qc_entry, source_job=None):
 	return previous, job, lot, batch
 
 
+def _qc_rolls_for_inspection(doc, previous=None, plan_entry=None):
+	"""Resolve only physical Rolls released by the inspection's predecessor."""
+	if not doc.get("custom_source_production_job"):
+		return []
+	if previous is None:
+		from smart_edge_custom.manufacturing.planning import get_previous_mandatory_entry
+		# Board QC enrichment already knows the current plan entry.  A few legacy
+		# inspections have a source job but no persisted QC plan link; never pass
+		# that empty value to frappe.get_doc().  The current board entry is the
+		# authoritative route context for this inspection summary.
+		qc_plan_entry = doc.get("custom_qc_plan_entry") or plan_entry
+		if not qc_plan_entry:
+			return []
+		previous = get_previous_mandatory_entry(
+			frappe.get_doc("SmartEdge Production Plan Entry", qc_plan_entry)
+		)
+	from smart_edge_custom.manufacturing.roll_tracking import get_rolls_for_qc_source
+	return get_rolls_for_qc_source(
+		doc.custom_source_production_job,
+		doc.custom_source_production_lot,
+		source_plan_entry=previous.name if previous else None,
+		operation_reference=(previous.operation_row or previous.name) if previous else None,
+	)
+
+
 def _next_key(plan_entry):
 	count = frappe.db.count("Quality Inspection", {"custom_qc_plan_entry": plan_entry})
 	return f"smartedge-qc:{plan_entry}:{count + 1}"
@@ -213,12 +238,26 @@ def ensure_pending_inspection(plan_entry, source_job=None):
 	remaining = max(checkpoint_qty - root_inspected, 0)
 	if remaining <= EPSILON:
 		return None
+	# Resolve the predecessor from the saved QC route, then verify that the
+	# completed source Job belongs to that exact Plan Entry.  Operation names are
+	# not unique on dynamic routes, so the sequence/operation-row resolver is the
+	# authoritative relationship here.
+	previous, source_job_doc, _, _ = _source_details(qc_entry, source_job)
+	if source_job and source_job_doc.plan_entry != previous.name:
+		frappe.throw(
+			_("Source Production Job {0} does not belong to QC predecessor {1}.").format(
+				source_job_doc.name, previous.name
+			)
+		)
 	# Roll-wise QC is scoped to the physical whole rolls created for the source
 	# extrusion.  The checkpoint release quantity can still include validated
 	# non-roll loss, so it is not a safe QC eligibility source.
 	if source_job:
 		from smart_edge_custom.manufacturing.roll_tracking import get_rolls_for_qc_source
-		rolls = get_rolls_for_qc_source(source_job, None)
+		rolls = get_rolls_for_qc_source(
+			source_job_doc.name, source_job_doc.output_production_lot, source_plan_entry=previous.name,
+			operation_reference=previous.operation_row or previous.name,
+		)
 		eligible = sum(
 			flt(row.current_meter_quantity)
 			for row in rolls
@@ -418,10 +457,9 @@ def submit_roll_decision(quality_inspection, decisions, reason=None, remarks=Non
 		frappe.throw(_("QC must be Under Review before a decision is submitted."))
 	roll_job = doc.custom_source_production_job
 	if not roll_job:
-		frappe.throw(_("This QC inspection is not linked to an Extrusion Production Job."))
-	from smart_edge_custom.manufacturing.roll_tracking import get_rolls_for_qc_source
+		frappe.throw(_("This QC inspection is not linked to a physical-roll production operation."))
 	available = {
-		row.name: row for row in get_rolls_for_qc_source(roll_job, doc.custom_source_production_lot)
+		row.name: row for row in _qc_rolls_for_inspection(doc)
 		if row.qc_status in {"Pending", "Awaiting Re-QC"}
 	}
 	seen = set()
@@ -489,11 +527,10 @@ def get_rolls_for_qc(quality_inspection):
 	_validate_smartedge_inspection(doc)
 	if not doc.custom_source_production_job:
 		return []
-	from smart_edge_custom.manufacturing.roll_tracking import get_rolls_for_qc_source
 	return [
 		{"roll_id": row.name, "current_meter_quantity": row.current_meter_quantity, "width": None, "thickness": None,
 		 "color_match": "", "design_match": "", "surface_appearance": "", "print_quality": "", "decision": ""}
-		for row in get_rolls_for_qc_source(doc.custom_source_production_job, doc.custom_source_production_lot)
+		for row in _qc_rolls_for_inspection(doc)
 		if row.qc_status in {"Pending", "Awaiting Re-QC"}
 	]
 
@@ -757,6 +794,16 @@ def get_qc_context(plan_entry):
 		notification_warning = _(
 			"No enabled user with the Quality Manager role is configured for QC notifications."
 		)
+	# The physical-WIP mode is the route-level signal that this checkpoint must
+	# inspect physical rolls.  It is deliberately independent of operation names
+	# and remains true even when a legacy record lost its current roll link.  The
+	# actual eligible rows are resolved separately by get_rolls_for_qc.
+	from smart_edge_custom.manufacturing.physical_operation_stock import production_uses_physical_stock
+	rolls_for_context = _qc_rolls_for_inspection(current, plan_entry=entry.name) if current else []
+	roll_based_qc = bool(rolls_for_context) or bool(
+		current and current.custom_source_production_job
+		and production_uses_physical_stock(entry.final_eb_bom_generator)
+	)
 	return {
 		"is_qc": is_qc_entry(entry),
 		"qc_required": True,
@@ -784,6 +831,11 @@ def get_qc_context(plan_entry):
 		"qc_employee": current.custom_qc_employee if current and can_view_inspection else None,
 		"inspection_datetime": current.custom_inspection_datetime if current and can_view_inspection else None,
 		"can_review": frappe.session.user == "Administrator" or QC_ROLE in frappe.get_roles(),
+		"roll_based_qc": roll_based_qc,
+		"eligible_roll_count": len(rolls_for_context),
+		"roll_linkage_error": _(
+			"This QC checkpoint is configured for physical-roll inspection, but no eligible physical Rolls are linked to its predecessor. Review the production roll allocation and operation history before submitting QC."
+		) if roll_based_qc and not rolls_for_context else None,
 	}
 
 

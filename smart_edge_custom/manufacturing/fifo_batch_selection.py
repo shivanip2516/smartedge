@@ -9,14 +9,18 @@ class InsufficientBatchStockError(frappe.ValidationError):
 	pass
 
 
-def get_fifo_batch_allocations(item_code, warehouse, requested_batches, batch_weight_kg, label):
+def get_fifo_batch_allocations(
+	item_code, warehouse, requested_batches, batch_weight_kg, label, *, raise_on_shortage=True
+):
 	requested_batches = int(requested_batches or 0)
 	if requested_batches <= 0:
 		return []
 	availability = get_fifo_batch_availability(item_code, warehouse, batch_weight_kg, label)
 	eligible = availability["eligible_batches"]
 	if len(eligible) < requested_batches:
-		throw_insufficient_batches(label, requested_batches, len(eligible))
+		if raise_on_shortage:
+			throw_insufficient_batches(label, requested_batches, len(eligible))
+		return []
 
 	return [
 		{

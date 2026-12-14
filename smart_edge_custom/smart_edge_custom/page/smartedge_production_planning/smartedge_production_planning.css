@@ -492,6 +492,48 @@
 	white-space: nowrap;
 }
 
+.smartedge-planning .se-multi-product-parent-summary {
+	grid-column: 1 / -1;
+	margin-top: 8px;
+	padding-top: 8px;
+	border-top: 1px solid var(--border-color, #e5e7eb);
+}
+
+.smartedge-planning .se-multi-product-parent-summary__headline {
+	margin-bottom: 6px;
+	color: var(--text-muted, #64748b);
+	font-size: 10px;
+	font-weight: 750;
+	text-transform: uppercase;
+}
+
+.smartedge-planning .se-multi-product-parent-summary .table {
+	margin-bottom: 6px;
+	font-size: 10px;
+}
+
+.smartedge-planning .se-multi-product-parent-summary th,
+.smartedge-planning .se-multi-product-parent-summary td {
+	padding: 4px 5px;
+	vertical-align: middle;
+}
+
+.smartedge-planning .se-multi-product-parent-summary th {
+	white-space: nowrap;
+}
+
+.smartedge-planning .se-operation-details > .se-operation-quantity,
+.smartedge-planning .se-operation-details > .se-receiving-card-summary,
+.smartedge-planning .se-operation-details > .se-combined-mixing-details,
+.smartedge-planning .se-operation-details > .smartedge-mixing-materials {
+	grid-column: 1 / -1;
+}
+
+.smartedge-planning .se-operation-details > .smartedge-mixing-materials {
+	display: grid !important;
+	width: 100%;
+}
+
 .smartedge-planning .se-item-card-actions {
 	margin-top: 9px;
 	padding-top: 7px;
@@ -852,6 +894,120 @@
 	color: #0f172a;
 	font-size: 12px;
 	font-weight: 800;
+}
+
+.smartedge-planning .se-combined-mixing-details {
+	margin-top: 6px;
+	padding: 6px 0;
+	border-top: 1px solid var(--border-color, #e5e7eb);
+	border-bottom: 1px solid var(--border-color, #e5e7eb);
+}
+
+.smartedge-planning .smartedge-mixing-materials {
+	display: grid !important;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
+	width: 100%;
+	column-gap: 12px;
+	row-gap: 0;
+	align-items: start;
+	box-sizing: border-box;
+	text-align: left;
+}
+
+.smartedge-planning .smartedge-mixing-material {
+	display: flex !important;
+	flex-direction: column;
+	align-items: flex-start;
+	justify-content: flex-start;
+	min-width: 0;
+	width: 100%;
+	gap: 3px;
+	text-align: left;
+}
+
+.smartedge-planning .smartedge-mixing-material > * {
+	max-width: 100%;
+	margin: 0;
+	text-align: left !important;
+	overflow-wrap: anywhere;
+}
+
+.smartedge-planning .smartedge-mixing-label {
+	display: block;
+	color: var(--text-muted, #64748b);
+	font-size: 9px;
+	font-weight: 850;
+	letter-spacing: 0.06em;
+	line-height: 1.2;
+	text-transform: uppercase;
+}
+
+.smartedge-planning .smartedge-mixing-batches {
+	display: block;
+	color: var(--text-color, #334155);
+	font-size: 10px;
+	font-weight: 750;
+	line-height: 1.25;
+	white-space: normal;
+}
+
+.smartedge-planning .se-combined-mixing-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 12px;
+}
+
+.smartedge-planning .se-combined-mixing-section {
+	min-width: 0;
+	padding: 0;
+	text-align: left;
+}
+
+.smartedge-planning .se-combined-mixing-section-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	text-align: left;
+}
+
+.smartedge-planning .se-combined-mixing-label {
+	color: var(--text-muted, #64748b);
+	font-size: 9px;
+	font-weight: 850;
+	letter-spacing: 0.06em;
+}
+
+.smartedge-planning .se-combined-mixing-batches {
+	color: var(--text-color, #334155);
+	font-size: 10px;
+	font-weight: 750;
+	text-align: left;
+	white-space: nowrap;
+}
+
+.smartedge-planning .se-combined-mixing-item {
+	margin-top: 2px;
+	color: var(--text-color, #334155);
+	font-size: 11px;
+	font-weight: 700;
+	line-height: 1.25;
+	text-align: left;
+	overflow-wrap: anywhere;
+}
+
+.smartedge-planning .se-combined-mixing-bom {
+	margin-top: 1px;
+	color: var(--text-muted, #64748b);
+	font-size: 9px;
+	line-height: 1.25;
+	text-align: left;
+	overflow-wrap: anywhere;
+}
+
+.smartedge-planning .se-combined-mixing-bom .se-combined-bom-link {
+	color: var(--text-muted, #64748b);
+	font-weight: 650;
 }
 
 .smartedge-planning .se-card-capacity {
@@ -1231,10 +1387,61 @@
 		grid-template-columns: 300px repeat(7, minmax(290px, 320px));
 	}
 }
+
+/* Consolidated multi-product operation rows keep child production data
+ * readable without changing the single-product card layout. */
+.se-consolidated-operation-row .se-operation-details-panel {
+	padding: 10px 12px 12px;
+}
+
+.se-consolidated-operation-summary {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px 18px;
+	margin-bottom: 10px;
+	color: var(--text-muted);
+	font-size: 12px;
+}
+
+.se-consolidated-operation-table,
+.se-consolidated-schedule-table {
+	width: 100%;
+	overflow-x: auto;
+}
+
+.se-consolidated-operation-table table,
+.se-consolidated-schedule-table table {
+	min-width: 1180px;
+	margin-bottom: 10px;
+}
+
+.se-consolidated-operation-table th,
+.se-consolidated-operation-table td,
+.se-consolidated-schedule-table th,
+.se-consolidated-schedule-table td {
+	vertical-align: middle;
+	white-space: nowrap;
+}
+
+.se-consolidated-operation-table th:nth-child(1),
+.se-consolidated-operation-table td:nth-child(1) { min-width: 180px; }
+.se-consolidated-operation-table th:nth-child(2),
+.se-consolidated-operation-table td:nth-child(2) { min-width: 130px; }
+.se-consolidated-operation-table th:nth-child(6),
+.se-consolidated-operation-table td:nth-child(6) { min-width: 135px; }
+
+.se-consolidated-operation-row .se-operation-actions {
+	margin-top: 8px;
+}
+
+.se-consolidated-schedule-table select,
+.se-consolidated-schedule-table input {
+	min-width: 112px;
+}
 .se-wide-dialog .modal-dialog {
-	width: min(1180px, calc(100vw - 32px));
-	max-width: calc(100vw - 32px);
-	margin: 24px auto;
+	width: min(96vw, 1600px);
+	max-width: calc(100vw - 24px);
+	margin: 16px auto;
 }
 
 .se-wide-dialog .modal-content {
@@ -1249,10 +1456,270 @@
 }
 
 .se-wide-dialog .se-receiving-candidate-table,
+.se-wide-dialog .se-receiving-group-table,
 .se-wide-dialog .se-packing-roll-selection {
 	width: 100%;
 	max-width: 100%;
 	overflow-x: auto;
+}
+
+.se-wide-dialog .se-receiving-group-table {
+	overflow-x: auto;
+	overflow-y: visible;
+}
+
+.se-receive-material-dialog .modal-dialog {
+	width: min(95vw, 1880px);
+	max-width: calc(100vw - 24px);
+}
+
+.se-receive-material-dialog .modal-content {
+	max-width: none;
+	overflow: visible;
+}
+
+.se-receive-material-dialog .modal-body {
+	padding-left: 24px;
+	padding-right: 24px;
+	max-height: calc(100vh - 120px);
+	overflow-y: auto;
+	overflow-x: hidden;
+}
+
+.se-receive-material-dialog .se-receiving-summary {
+	display: grid;
+	grid-template-columns: repeat(5, minmax(130px, 1fr));
+	gap: 12px;
+	margin: 0 0 16px;
+	padding: 12px;
+	border: 1px solid var(--border-color);
+	border-radius: var(--border-radius-md);
+	background: var(--subtle-fg);
+}
+
+.se-receive-material-dialog .se-receiving-summary div {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+}
+
+.se-receive-material-dialog .se-receiving-summary span {
+	color: var(--text-muted);
+	font-size: var(--text-xs);
+}
+
+.se-receive-material-dialog .se-receiving-summary strong {
+	font-size: var(--text-base);
+}
+
+.se-receive-material-dialog .se-received-material-details {
+	margin-top: 20px;
+}
+
+.se-receive-material-dialog .se-received-material-title {
+	margin: 0 0 10px;
+	font-weight: 600;
+}
+
+.se-receive-material-dialog .se-received-material-table {
+	width: 100%;
+	overflow-x: auto;
+	overflow-y: visible;
+}
+
+.se-receive-material-dialog .se-received-material-table .dt-cell__content {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.se-receive-material-dialog .se-receiving-group-table {
+	min-width: 0;
+	width: 100%;
+	overflow-x: auto;
+	overflow-y: hidden;
+}
+
+.se-receive-material-dialog .se-receiving-group-table .dt-scrollable {
+	width: 100%;
+	min-width: 100%;
+	height: 340px !important;
+	min-height: 340px;
+	max-height: 340px !important;
+	overflow-x: auto !important;
+	overflow-y: auto !important;
+}
+
+.se-receive-material-dialog .se-receiving-group-table .dt-row {
+	height: 42px !important;
+	min-height: 42px;
+}
+
+.se-receive-material-dialog .se-receiving-group-table .dt-cell,
+.se-receive-material-dialog .se-receiving-group-table .dt-cell__content {
+	height: 42px !important;
+	min-height: 42px;
+}
+
+.se-receive-material-dialog .se-receiving-group-table .dt-cell__content {
+	text-overflow: clip;
+	white-space: normal;
+	overflow: visible;
+	overflow-wrap: normal;
+	word-break: normal;
+}
+
+.se-receive-material-dialog .se-receiving-group-table .dt-cell--header .dt-cell__content {
+	font-weight: 700;
+	line-height: 1.25;
+	min-height: 32px;
+}
+
+.se-receive-material-dialog .se-receiving-group-table .dt-cell--col-2 .dt-cell__content,
+.se-receive-material-dialog .se-receiving-group-table .dt-cell--col-3 .dt-cell__content,
+.se-receive-material-dialog .se-receiving-group-table .dt-cell--col-4 .dt-cell__content,
+.se-receive-material-dialog .se-receiving-group-table .dt-cell--col-5 .dt-cell__content,
+.se-receive-material-dialog .se-receiving-group-table .dt-cell--col-6 .dt-cell__content,
+.se-receive-material-dialog .se-receiving-group-table .dt-cell--col-7 .dt-cell__content,
+.se-receive-material-dialog .se-receiving-group-table .dt-cell--col-8 .dt-cell__content {
+	text-align: right;
+}
+
+.se-receive-material-dialog .se-receiving-group-table .dt-cell--col-8 .dt-cell__content {
+	text-align: center;
+}
+
+.se-receive-material-dialog .se-receiving-input-instruction {
+	margin: 0 0 8px;
+}
+
+.se-receive-material-dialog .se-receiving-empty-state {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 38px;
+	padding: 8px 12px;
+	border: 1px dashed var(--border-color);
+	border-radius: var(--border-radius-sm);
+	color: var(--text-muted);
+}
+
+.se-receive-material-dialog .se-receiving-empty-state i {
+	color: var(--text-muted);
+}
+
+.se-receiving-card-summary {
+	margin-top: 6px;
+	padding-top: 6px;
+	border-top: 1px solid var(--border-color);
+	font-size: var(--text-xs);
+}
+
+.se-receiving-card-summary-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	color: var(--text-muted);
+}
+
+.se-receiving-card-summary-head strong {
+	color: var(--text-color);
+}
+
+.se-receiving-progress {
+	height: 4px;
+	margin: 4px 0;
+	border-radius: 999px;
+	background: var(--subtle-fg);
+	overflow: hidden;
+}
+
+.se-receiving-progress span {
+	display: block;
+	height: 100%;
+	border-radius: inherit;
+	background: var(--green-500, #36a269);
+	transition: width 120ms ease;
+}
+
+.se-receiving-card-metrics {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 8px;
+	color: var(--text-muted);
+}
+
+.se-receiving-card-warning {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	margin-top: 4px;
+	color: var(--orange-700, #b7791f);
+}
+
+.se-receive-material-dialog .se-receiving-group-table .dt-cell--header-6,
+.se-receive-material-dialog .se-receiving-group-table .dt-cell--col-6 .dt-cell__content {
+	background: var(--blue-50, #eef6ff);
+}
+
+.se-receive-material-dialog .se-receiving-group-table .dt-cell--col-6 .dt-cell__content {
+	padding: 5px 8px;
+}
+
+.se-receive-material-dialog .se-receiving-selected-row .dt-cell__content {
+	background: var(--blue-25, #f5faff);
+}
+
+.se-receive-material-dialog .se-receive-roll-input {
+	box-sizing: border-box;
+	width: 100%;
+	min-width: 90px;
+	padding: 4px 7px;
+	border: 1px solid var(--blue-400, #7aaee8);
+	border-radius: var(--border-radius-sm, 4px);
+	background: var(--control-bg, #fff);
+	color: var(--text-color);
+	font-weight: 600;
+	text-align: right;
+}
+
+.se-receive-material-dialog .se-receive-roll-input:focus {
+	outline: 2px solid var(--blue-500, #5e9ed6);
+	outline-offset: 1px;
+	box-shadow: 0 0 0 2px var(--blue-100, #dbeeff);
+}
+
+.se-receive-material-dialog .se-receive-roll-input:invalid {
+	border-color: var(--red-500, #e24c4c);
+}
+
+[data-theme="dark"] .se-receive-material-dialog .se-receiving-group-table .dt-cell--header-6,
+[data-theme="dark"] .se-receive-material-dialog .se-receiving-group-table .dt-cell--col-6 .dt-cell__content {
+	background: var(--blue-900, #17324d);
+}
+
+[data-theme="dark"] .se-receive-material-dialog .se-receiving-selected-row .dt-cell__content {
+	background: var(--blue-950, #10263a);
+}
+
+@media (max-width: 900px) {
+	.se-receive-material-dialog .se-receiving-summary {
+		grid-template-columns: repeat(2, minmax(140px, 1fr));
+	}
+}
+
+@media (max-width: 768px) {
+	.se-receive-material-dialog .modal-dialog {
+		width: calc(100vw - 8px);
+		max-width: calc(100vw - 8px);
+		margin: 4px auto;
+	}
+
+	.se-receive-material-dialog .modal-body {
+		padding-left: 12px;
+		padding-right: 12px;
+	}
 }
 
 .se-wide-dialog .se-receiving-candidate-table table,
@@ -1390,6 +1857,57 @@
 
 .se-extrusion-completion-dialog .se-roll-group-summary__item strong {
 	font-size: 15px;
+}
+
+.se-extrusion-completion-dialog [data-fieldname="roll_wise_output_details"] {
+	min-width: 0;
+}
+
+.se-extrusion-completion-dialog [data-fieldname="roll_wise_output_details"] .form-grid {
+	width: 100%;
+	overflow-x: auto;
+	overflow-y: hidden;
+}
+
+.se-extrusion-completion-dialog [data-fieldname="roll_wise_output_details"] .grid-body {
+	max-height: 350px;
+	overflow-x: auto;
+	overflow-y: auto;
+}
+
+.se-extrusion-completion-dialog [data-fieldname="roll_wise_output_details"] .grid-heading-row,
+.se-extrusion-completion-dialog [data-fieldname="roll_wise_output_details"] .grid-row {
+	min-width: 1180px;
+}
+
+.se-extrusion-completion-dialog [data-fieldname="roll_wise_output_details"] .grid-row {
+	min-height: 48px;
+}
+
+.se-extrusion-completion-dialog [data-fieldname="roll_wise_output_details"] .grid-row [data-fieldname="actual_output_meter"] input {
+	border-color: var(--blue-400, #85b7eb);
+	background-color: var(--blue-50, #eff6ff);
+	font-weight: 600;
+}
+
+.se-extrusion-completion-dialog [data-fieldname="roll_wise_output_details"] .grid-row [data-fieldname="actual_output_meter"] input:focus {
+	border-color: var(--primary, #2490ef);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary, #2490ef) 20%, transparent);
+}
+
+.se-extrusion-completion-dialog .se-roll-wise-output-summary {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 16px;
+	margin-top: 10px;
+	padding: 8px 12px;
+	border: 1px solid var(--border-color, #d1d8dd);
+	border-radius: 6px;
+	color: var(--text-muted);
+}
+
+.se-extrusion-completion-dialog .se-roll-wise-output-summary strong {
+	color: var(--text-color);
 }
 
 @media (max-width: 768px) {

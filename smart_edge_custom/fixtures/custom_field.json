@@ -393,6 +393,18 @@
     },
     {
         "doctype": "Custom Field",
+        "name": "Operation-custom_enable_barcode_receiving",
+        "dt": "Operation",
+        "fieldname": "custom_enable_barcode_receiving",
+        "fieldtype": "Check",
+        "label": "Enable Barcode Receiving",
+        "default": "0",
+        "description": "Require barcode-based material receiving before planning and executing this operation.",
+        "insert_after": "workstation",
+        "module": "smart_edge_custom"
+    },
+    {
+        "doctype": "Custom Field",
         "name": "Sales Order-custom_planning_status",
         "dt": "Sales Order",
         "fieldname": "custom_planning_status",

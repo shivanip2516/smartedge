@@ -16,6 +16,7 @@ from smart_edge_custom.manufacturing.final_bom_generator import (
 	convert_stock_qty_to_kg,
 	get_prepared_component_batch_weight,
 	get_generator_lifecycle_status,
+	uses_existing_base_roll_stock,
 	validate_production_quantity_requirement,
 )
 
@@ -50,7 +51,43 @@ def get_material_planning_context(production):
 	return build_material_planning_context(doc)
 
 
+@frappe.whitelist()
+def get_material_stock_availability(production=None, doc=None):
+	"""Return the existing prepared-material batch availability for an explicit UI check."""
+	if production:
+		doc = frappe.get_doc("Final EB BOM Generator", production)
+		doc.check_permission("read")
+	else:
+		if not frappe.has_permission("Final EB BOM Generator", "read"):
+			frappe.throw(_("Not permitted to check material availability."), frappe.PermissionError)
+		doc = frappe.parse_json(doc) if isinstance(doc, str) else (doc or {})
+	doc = frappe._dict(doc)
+
+	if uses_existing_base_roll_stock(doc):
+		return {"requirements": [build_empty_material_requirement(material_type) for material_type in MATERIAL_CONFIG]}
+
+	return {
+		"requirements": [
+			build_material_requirement(doc, material_type, include_planning_details=False)
+			for material_type in MATERIAL_CONFIG
+		]
+	}
+
+
 def build_material_planning_context(doc, include_planning_details=True):
+	if uses_existing_base_roll_stock(doc):
+		requirements = [build_empty_material_requirement(material_type) for material_type in MATERIAL_CONFIG]
+		released_to_planning = has_final_eb_planning_entries(doc.name)
+		return {
+			"production": doc.name,
+			"source_warehouse": doc.source_warehouse,
+			"requirements": requirements,
+			"has_shortage": False,
+			"overall_status": "Ready to Plan",
+			"released_to_planning": released_to_planning,
+			"workflow_status": "Sent to Planning" if released_to_planning else "Ready to Send to Planning",
+		}
+
 	requirements = [
 		build_material_requirement(doc, material_type, include_planning_details)
 		for material_type in MATERIAL_CONFIG
@@ -64,6 +101,36 @@ def build_material_planning_context(doc, include_planning_details=True):
 		"overall_status": get_overall_material_status(requirements),
 		"released_to_planning": released_to_planning,
 		"workflow_status": get_material_workflow_status(doc, requirements, released_to_planning),
+	}
+
+
+def build_empty_material_requirement(material_type):
+	return {
+		"material_type": material_type,
+		"master": None,
+		"item_code": None,
+		"item_name": None,
+		"required_batches": 0,
+		"available_batches": 0,
+		"already_planned_batches": 0,
+		"batches_to_plan": 0,
+		"completed_batches": 0,
+		"weight_per_batch": 0,
+		"total_manufacturing_quantity": 0,
+		"stock_uom": None,
+		"bom_no": None,
+		"operation": None,
+		"operation_options": [],
+		"default_workstation": None,
+		"compatible_workstations": [],
+		"workstation_filter_applied": 0,
+		"duration_hours": 0,
+		"source_warehouse": None,
+		"wip_warehouse": None,
+		"target_warehouse": None,
+		"status": "Not Required",
+		"production_plan": None,
+		"work_order": None,
 	}
 
 
@@ -229,6 +296,8 @@ def build_material_requirement(doc, material_type, include_planning_details=True
 
 
 def get_linked_material_plans(production, material_type, required_target_warehouse):
+	if not production:
+		return []
 	rows = frappe.get_all(
 		"SmartEdge Production Plan Entry",
 		filters={
@@ -556,7 +625,8 @@ def create_required_material_plans(production, plans):
 			continue
 		values = requested[requirement["material_type"]]
 		created.append(create_material_plan(doc, requirement, values))
-	refresh_material_readiness(doc.name)
+	from smart_edge_custom.manufacturing.planning import update_generator_planning_status
+	update_generator_planning_status(doc.name)
 	return {"created": created, "context": build_material_planning_context(doc)}
 
 
@@ -568,7 +638,9 @@ def reconcile_required_material_plans(production):
 	doc.reload()
 	validate_production_quantity_requirement(doc)
 	created = reconcile_material_plans(doc)
-	context = refresh_material_readiness(doc.name)
+	from smart_edge_custom.manufacturing.planning import update_generator_planning_status
+	update_generator_planning_status(doc.name)
+	context = build_material_planning_context(doc)
 	return {"created": created, "context": context}
 
 
@@ -1066,6 +1138,8 @@ def sync_material_readiness_from_stock_entry(doc, method=None):
 
 
 def refresh_linked_material_productions(productions):
+	from smart_edge_custom.manufacturing.planning import update_generator_planning_status
+
 	for production in sorted(production for production in productions if production):
 		if frappe.db.exists("Final EB BOM Generator", production):
-			refresh_material_readiness(production)
+			update_generator_planning_status(production)

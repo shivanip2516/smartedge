@@ -246,10 +246,10 @@ def sync_work_order_to_planning(work_order, dry_run=False, refresh_readiness=Tru
 
 	if changes and not dry_run:
 		if refresh_readiness:
-			from smart_edge_custom.manufacturing.material_production import refresh_material_readiness
+			from smart_edge_custom.manufacturing.planning import update_generator_planning_status
 
 			for production in sorted(production for production in productions if production):
-				refresh_material_readiness(production)
+				update_generator_planning_status(production)
 		if publish:
 			frappe.publish_realtime(
 				"smartedge_planning_updated",

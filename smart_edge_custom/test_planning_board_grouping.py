@@ -89,6 +89,20 @@ class TestPlanningBoardGrouping(IntegrationTestCase):
 		self.assertEqual(get_planning_execution_key(rows[0]), ("Required Material", "WO-1"))
 		self.assertEqual(get_planning_execution_key(rows[1]), ("Required Material", "WO-2"))
 
+	def test_compound_and_base_colour_materials_share_one_mixing_execution(self):
+		rows = [
+			self.make_material_row("PLAN-COMPOUND", "Compound", "WO-1"),
+			self.make_material_row("PLAN-COLOUR", "Base Colour", "WO-2"),
+		]
+		for row in rows:
+			row.final_eb_bom_generator = "FEBG-1"
+
+		assign_planning_execution_keys(rows)
+
+		self.assertEqual(rows[0].execution_key, "production:FEBG-1:mixing")
+		self.assertEqual(rows[0].execution_key, rows[1].execution_key)
+		self.assertEqual(get_planning_execution_key(rows[0]), ("Final EB", "production:FEBG-1:mixing"))
+
 	@patch("smart_edge_custom.manufacturing.planning.frappe.db.get_value", return_value="Compound")
 	@patch(
 		"smart_edge_custom.manufacturing.planning.get_scheduled_start_eligibility",
@@ -121,6 +135,47 @@ class TestPlanningBoardGrouping(IntegrationTestCase):
 
 		self.assertEqual(card["planned_quantity"], 194.55)
 		self.assertEqual(card["planned_weight_kg"], 194.55)
+
+	@patch("smart_edge_custom.manufacturing.planning.frappe.db.get_value", return_value="Compound")
+	@patch(
+		"smart_edge_custom.manufacturing.planning.get_scheduled_start_eligibility",
+		return_value={"allowed": True, "message": None},
+	)
+	@patch("smart_edge_custom.manufacturing.planning.get_card_workstation", return_value="Mixer-1")
+	def test_material_card_preserves_linked_finished_product_identity(self, _workstation, _eligibility, _item_name):
+		row = frappe._dict(
+			{
+				"name": "PLAN-MAT",
+				"plan_type": "Required Material",
+				"planning_category": "Mixing",
+				"production_quantity": 195,
+				"planned_kg": 194.55,
+				"final_eb_bom_generator": "FEBG-1",
+				"finished_item": "FG-001",
+				"finished_item_name": "Finished Product",
+				"finished_product_quantity": 3000,
+				"finished_product_uom": "Meter",
+				"finished_product_weight_kg": 59.4,
+				"operation": "Mixing",
+				"sequence": 0,
+				"planned_batches": 3,
+				"weight_per_batch": 64.85,
+				"quantity_uom": "Kg",
+				"material_item": "COMPOUND",
+				"material_type": "Compound",
+				"status": "Pending",
+				"workstation": "Mixer-1",
+			}
+		)
+
+		card = make_operation_card(row)
+
+		self.assertEqual(card["finished_item"], "COMPOUND")
+		self.assertEqual(card["production_finished_item"], "FG-001")
+		self.assertEqual(card["production_finished_item_name"], "Finished Product")
+		self.assertEqual(card["production_quantity"], 3000)
+		self.assertEqual(card["production_uom"], "Meter")
+		self.assertEqual(card["production_weight_kg"], 59.4)
 
 	def test_material_processes_share_parent_card_without_changing_fg_sequences(self):
 		rows = [

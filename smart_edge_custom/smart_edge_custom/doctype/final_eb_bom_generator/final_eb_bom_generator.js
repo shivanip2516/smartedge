@@ -1,5 +1,17 @@
+function hide_final_eb_bom_generator_connection_create_buttons(frm) {
+	frm.dashboard?.links_area?.body?.find(".document-link .btn-new").addClass("hidden");
+}
+
+function sync_final_eb_bom_generator_layout(frm) {
+	const $wrapper = frm.$wrapper;
+	if (!$wrapper?.length) return;
+
+	$wrapper.addClass("smartedge-final-eb-bom-generator");
+}
+
 frappe.ui.form.on("Final EB BOM Generator", {
 	setup(frm) {
+		sync_final_eb_bom_generator_layout(frm);
 		if (frm.is_new() && !frm.doc.stock_posting_mode) {
 			frm.set_value("stock_posting_mode", "Physical WIP");
 		}
@@ -14,34 +26,68 @@ frappe.ui.form.on("Final EB BOM Generator", {
 
 		frm.set_query("compound_item", () => ({ filters: { item_group: "Compounds" } }));
 		frm.set_query("base_colour_item", () => ({ filters: { item_group: "Base Colour" } }));
+		frm.set_query("finished_item", "multi_product_items", () => ({ filters: { include_item_in_manufacturing: 1, is_fixed_asset: 0, disabled: 0 } }));
+		frm.set_query("workstation", "operation_preview", () => ({ filters: { disabled: 0 } }));
 
 		frm.preview_debounced = frappe.utils.debounce(() => refresh_preview(frm), 450);
+		frm.material_shortage_check_debounced = frappe.utils.debounce(
+			() => check_material_shortage_after_user_change(frm),
+			350
+		);
 	},
 
 	async refresh(frm) {
+		sync_final_eb_bom_generator_layout(frm);
+		hide_final_eb_bom_generator_connection_create_buttons(frm);
+		frappe.after_ajax(() => hide_final_eb_bom_generator_connection_create_buttons(frm));
 		install_meter_display_formatters(frm);
+		toggle_existing_base_roll_fields(frm);
+		toggle_multi_product_fields(frm);
+		toggle_product_classification_fields(frm);
 		render_configurator_summary(frm);
-		frm.add_custom_button(__("Refresh Route"), () => refresh_preview(frm, true));
+		refresh_base_roll_stock(frm);
+		frm.add_custom_button(__("Refresh Route"), () => refresh_route(frm));
 		frm.add_custom_button(__("Refresh Batch Allocation"), () => refresh_preview(frm, true, true));
 		await refresh_material_planning(frm);
 		show_status(frm);
 		update_send_to_planning_button(frm);
 	},
 
+	dashboard_update(frm) {
+		hide_final_eb_bom_generator_connection_create_buttons(frm);
+	},
+
+	operation_preview_add(frm) {
+		mark_operation_preview_customized(frm);
+		normalize_operation_preview_sequences(frm);
+	},
+
+	operation_preview_remove(frm) {
+		mark_operation_preview_customized(frm);
+		normalize_operation_preview_sequences(frm);
+	},
+
 	async finished_item(frm) {
 		const request_id = (frm.__finished_item_request_id || 0) + 1;
 		frm.__finished_item_request_id = request_id;
 		frm.__base_colour_item_user_override = false;
+		toggle_product_classification_fields(frm);
 		await frm.set_value("finished_bom", null);
 		if (!frm.doc.finished_item) {
 			await set_automatic_base_colour_item(frm, null, request_id);
+			render_base_roll_stock_message(frm, __("Select a Finished Product to check Base Roll stock."));
 			if (!is_weight_factor_locked(frm)) {
 				await frm.set_value("weight_factor", null);
 			}
 			return;
 		}
 		await fetch_finished_item_details(frm, request_id);
+		await refresh_base_roll_stock(frm);
 		frm.preview_debounced();
+	},
+
+	custom_size(frm) {
+		refresh_base_roll_stock(frm);
 	},
 
 	production_quantity(frm) {
@@ -65,10 +111,12 @@ frappe.ui.form.on("Final EB BOM Generator", {
 
 	compound_item(frm) {
 		if (!frm.__applying_preview) frm.preview_debounced();
+		if (!frm.__applying_preview && !frm.__setting_automatic_material) frm.material_shortage_check_debounced?.();
 	},
 
 	compound_consumption_batches(frm) {
 		frm.preview_debounced();
+		if (!frm.__applying_preview) frm.material_shortage_check_debounced?.();
 	},
 
 	base_colour_item(frm) {
@@ -76,22 +124,58 @@ frappe.ui.form.on("Final EB BOM Generator", {
 			frm.__base_colour_item_user_override = true;
 		}
 		if (!frm.__applying_preview) frm.preview_debounced();
+		refresh_base_roll_stock(frm);
+		refresh_multi_product_preview(frm);
+		if (!frm.__applying_preview && !frm.__setting_automatic_base_colour) frm.material_shortage_check_debounced?.();
+	},
+
+	base_roll_production_method(frm) {
+		toggle_existing_base_roll_fields(frm);
+		toggle_multi_product_fields(frm);
+		if (frm.__base_roll_stock_result) render_base_roll_stock(frm, frm.__base_roll_stock_result);
+	},
+
+	multi_product_items_add(frm, cdt, cdn) {
+		const row = locals[cdt][cdn];
+		if (row?.finished_item && (frm.doc.multi_product_items || []).filter((item) => item.finished_item === row.finished_item).length > 1) {
+			frappe.model.clear_doc(cdt, cdn);
+			frappe.msgprint({ title: __("Duplicate Finished Product"), indicator: "orange", message: __("That Finished Product is already selected.") });
+			return;
+		}
+		refresh_base_roll_stock(frm);
+		refresh_multi_product_preview(frm);
+	},
+
+	multi_product_items_remove(frm) {
+		frm.dirty();
+		refresh_base_roll_stock(frm);
+		refresh_multi_product_preview(frm);
 	},
 
 	shade_consumption_batches(frm) {
 		frm.preview_debounced();
+		if (!frm.__applying_preview) frm.material_shortage_check_debounced?.();
 	},
 
 	source_warehouse(frm) {
 		frm.preview_debounced();
+		refresh_base_roll_stock(frm);
+		refresh_multi_product_preview(frm);
+	},
+
+	company(frm) {
+		refresh_base_roll_stock(frm);
+		refresh_multi_product_preview(frm);
 	},
 
 	printing_type(frm) {
 		frm.preview_debounced();
+		refresh_multi_product_preview(frm);
 	},
 
 	printing_route(frm) {
 		frm.preview_debounced();
+		refresh_multi_product_preview(frm);
 	},
 
 	extrusion_type(frm) {
@@ -103,6 +187,98 @@ frappe.ui.form.on("Final EB BOM Generator", {
 
 	slitting_requirement(frm) {
 		frm.preview_debounced();
+		refresh_multi_product_preview(frm);
+	},
+});
+
+frappe.ui.form.on("Final EB BOM Product", {
+	async finished_item(frm, cdt, cdn) {
+		await fetch_multi_product_row_details(frm, cdt, cdn);
+	},
+});
+
+async function fetch_multi_product_row_details(frm, cdt, cdn) {
+	const row = locals[cdt]?.[cdn];
+	if (!row) return;
+
+	const request_id = (row.__smartedge_finished_item_request_id || 0) + 1;
+	row.__smartedge_finished_item_request_id = request_id;
+	const finished_item = row.finished_item;
+	const dependent_fields = [
+		"finished_item_name",
+		"custom_size",
+		"thickness_mm",
+		"width_mm",
+		"weight_factor",
+		"stock_uom",
+	];
+
+	if (!finished_item) {
+		for (const fieldname of dependent_fields) {
+			await frappe.model.set_value(cdt, cdn, fieldname, null);
+		}
+		frm.refresh_field("multi_product_items");
+		await refresh_base_roll_stock(frm);
+		await refresh_multi_product_preview(frm);
+		return;
+	}
+
+	try {
+		const response = await frappe.call({
+			method: "smart_edge_custom.manufacturing.final_bom_generator.get_finished_item_details",
+			args: { finished_item },
+		});
+		if (
+			row.__smartedge_finished_item_request_id !== request_id ||
+			row.finished_item !== finished_item
+		) {
+			return;
+		}
+
+		const details = response.message || {};
+		const values = {
+			finished_item_name: details.finished_item_name || null,
+			custom_size: details.custom_size || null,
+			thickness_mm: details.thickness_mm ?? null,
+			width_mm: details.width_mm ?? null,
+			weight_factor: details.weight_factor ?? null,
+			stock_uom: details.stock_uom || null,
+		};
+		for (const [fieldname, value] of Object.entries(values)) {
+			await frappe.model.set_value(cdt, cdn, fieldname, value);
+		}
+		row.__smartedge_finished_item_configuration_loaded = finished_item;
+		frm.refresh_field("multi_product_items");
+		await refresh_base_roll_stock(frm);
+		await refresh_multi_product_preview(frm);
+	} catch (error) {
+		if (row.__smartedge_finished_item_request_id !== request_id) return;
+		row.__smartedge_finished_item_configuration_loaded = null;
+		frappe.msgprint({
+			title: __("Finished Product Details"),
+			indicator: "red",
+			message: error?.message || __("Finished Product details could not be fetched."),
+		});
+	}
+}
+
+frappe.ui.form.on("Final EB BOM Operation", {
+	operation(frm) {
+		mark_operation_preview_customized(frm);
+		normalize_operation_preview_sequences(frm);
+		frm.preview_debounced?.();
+	},
+	workstation(frm) {
+		mark_operation_preview_customized(frm);
+		normalize_operation_preview_sequences(frm);
+		frm.preview_debounced?.();
+	},
+	sequence(frm) {
+		mark_operation_preview_customized(frm);
+		reorder_operation_preview(frm);
+	},
+	mandatory(frm) {
+		mark_operation_preview_customized(frm);
 	},
 });
 
@@ -113,6 +289,530 @@ function install_meter_display_formatters(frm) {
 		field.df.precision = "0";
 		field.df.formatter = (value) => format_meter(value);
 		frm.refresh_field(fieldname);
+	}
+}
+
+function render_base_roll_stock_message(frm, message, class_name = "text-muted") {
+	const wrapper = frm.fields_dict.base_roll_stock_availability?.$wrapper;
+	if (wrapper) {
+		wrapper.html(`<div class="se-base-roll-stock__message ${class_name}">${frappe.utils.escape_html(message || "")}</div>`);
+	}
+}
+
+function render_base_roll_stock(frm, result) {
+	const wrapper = frm.fields_dict.base_roll_stock_availability?.$wrapper;
+	if (!wrapper) return;
+	frm.__base_roll_stock_result = result;
+	const number = (value) => Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 0 });
+	const meter_unit = frappe.utils.escape_html(frm.doc.stock_uom || "Meter");
+	const required = Number(frm.doc.required_production_quantity || 0);
+	const available = Number(result.available_meter || 0);
+	const potential = required > 0 ? Math.min(required, available) : null;
+	const shortage = required > 0 ? Math.max(required - available, 0) : null;
+	const existing_stock = frm.doc.base_roll_production_method === "Utilize Existing Base Roll Stock";
+	const multi_stock = frm.doc.base_roll_production_method === "Utilize Multiple Base Rolls from Stock";
+	const selections = read_base_roll_selection(frm, result);
+	if (existing_stock) {
+		const selected_meter_total = Object.values(selections).reduce((total, row) => total + Number(row.selected_meters || 0), 0);
+		if (Number(frm.doc.production_quantity || 0) !== selected_meter_total) {
+			frm.set_value("production_quantity", selected_meter_total);
+		}
+	}
+	const stock_groups = Array.isArray(result.groups) ? result.groups : [];
+	const has_stock = stock_groups.length > 0;
+	const compatible_products = (result.compatible_finished_products || []).join(", ");
+	const required_sizes = (result.required_sizes || []).join(", ");
+	const show_selection_controls = existing_stock || multi_stock;
+	const groups = stock_groups.map((group) => {
+		const selected = selections[group.name]?.selected_roll_count || 0;
+		const source_groups = (group.source_groups || []).map((source) => {
+			const rolls = (source.rolls || []).map((roll) => `<li>${frappe.utils.get_form_link("SmartEdge Roll", roll.name, true, frappe.utils.escape_html(String(roll.name || "")))} — ${number(roll.meter)} ${__("Meter")}</li>`).join("");
+			const source_link = frappe.utils.get_form_link("SmartEdge Roll Group", source.name, true, frappe.utils.escape_html(String(source.name || "")));
+			const job_link = source.source_production_job ? ` — ${frappe.utils.get_form_link("SmartEdge Production Job", source.source_production_job, true, frappe.utils.escape_html(String(source.source_production_job)))}` : "";
+			return `<li><strong>${source_link}</strong>${job_link}<ul>${rolls || `<li>${__("No eligible physical rolls")}</li>`}</ul></li>`;
+		}).join("");
+		const item_codes = [...new Set((group.source_groups || []).map((source) => source.finished_item).filter(Boolean))];
+		const item_label = item_codes.map((item) => frappe.utils.get_form_link("Item", item, true, frappe.utils.escape_html(String(item)))).join(", ") || "—";
+		return `<tr data-roll-length="${frappe.utils.escape_html(group.name)}"><td>${frappe.utils.escape_html(required_sizes || frm.doc.custom_size || "—")}</td><td>${item_label}</td><td class="text-right">${number(group.roll_size_meter)} ${__("Meter")}</td><td class="text-right">${number(group.available_roll_count)}</td><td class="text-right">${number(group.available_meter)} ${meter_unit}</td>${show_selection_controls ? `<td><input type="number" min="0" max="${Number(group.available_roll_count)}" step="1" inputmode="numeric" aria-label="${frappe.utils.escape_html(__("Rolls to Utilize"))}" class="form-control input-sm se-base-roll-selection-count" data-roll-length="${frappe.utils.escape_html(group.name)}" value="${selected}"></td><td class="text-right se-base-roll-selected-meters">${number(group.roll_size_meter * selected)} ${meter_unit}</td><td class="text-right se-base-roll-remaining-rolls">${number(Number(group.available_roll_count) - selected)}</td>` : ""}<td><details class="se-base-roll-stock__details"><summary>${__("View details")}</summary><ul>${source_groups || `<li>${__("No source details")}</li>`}</ul></details></td></tr>`;
+	}).join("");
+	const quantity_rows = required > 0 ? `<div class="se-base-roll-stock__secondary-metrics"><div><span>${__("Required Production Quantity")}</span><strong>${number(required)} ${meter_unit}</strong></div><div><span>${__("Potentially Usable Stock")}</span><strong>${number(potential)} ${meter_unit}</strong></div><div><span>${__("Shortage Quantity")}</span><strong>${number(shortage)} ${meter_unit}</strong></div></div>` : "";
+	const message = result.message || "";
+	update_base_roll_production_method(frm, available > 0);
+	const selection_headers = show_selection_controls ? `<th>${__("Rolls to Utilize")} ✎</th><th class="text-right">${__("Calculated Input Meter")}</th><th class="text-right">${__("Remaining Rolls")}</th>` : "";
+	const total_colspan = 3;
+	const selected_roll_total = Object.values(selections).reduce((total, row) => total + Number(row.selected_roll_count || 0), 0);
+	const selected_meter_total = Object.values(selections).reduce((total, row) => total + Number(row.selected_meters || 0), 0);
+	const remaining_roll_total = Math.max(Number(result.available_roll_count || 0) - selected_roll_total, 0);
+	const multi_instruction = multi_stock ? `<div class="se-base-roll-selection__instruction text-muted small">${__("Enter the number of Rolls to utilize in the highlighted column. Assign the selected Rolls to a Finished Product below.")}</div>` : "";
+	wrapper.html(`<div class="se-base-roll-stock"><div class="se-base-roll-stock__header"><div><h4>${__("Base Roll Stock Availability")}</h4>${has_stock ? `<span class="se-base-roll-stock__availability"><span class="indicator-pill green">${__("Available")}</span></span>` : ""}</div></div>${compatible_products ? `<div class="text-muted small">${__("Compatible Finished Products")}: ${frappe.utils.escape_html(compatible_products)} · ${__("Sizes")}: ${frappe.utils.escape_html(required_sizes)}</div>` : ""}<div class="se-base-roll-stock__metrics"><div><span>${__("Total Available Rolls")}</span><strong>${number(result.available_roll_count)} <small>${__("Rolls")}</small></strong></div><div><span>${__("Total Available Meters")}</span><strong>${number(available)} <small>${meter_unit}</small></strong></div></div>${has_stock ? `${quantity_rows}${multi_instruction}<div class="table-responsive"><table class="table table-bordered table-hover se-base-roll-selection-table"><thead><tr><th>${__("Finished Product / Size")}</th><th>${__("Base Roll Item")}</th><th class="text-right">${__("Roll Length")}</th><th class="text-right">${__("Available Rolls")}</th><th class="text-right">${__("Available Meter")}</th>${selection_headers}<th>${__("Source Details")}</th></tr></thead><tbody>${groups}</tbody><tfoot><tr><th colspan="${total_colspan}" class="text-right">${__("Available Total")}</th><th class="text-right">${number(result.available_roll_count)}</th><th class="text-right">${number(available)} ${meter_unit}</th>${show_selection_controls ? "<th colspan=\"3\"></th>" : ""}<th></th></tr></tfoot></table></div>${multi_stock ? `${render_multi_product_allocations(frm, stock_groups)}<div class="se-multi-product-preview"></div>` : ""}<div class="se-base-roll-selection__totals"></div>${message ? `<div class="se-base-roll-stock__message text-muted">${frappe.utils.escape_html(message)}</div>` : ""}` : `<div class="se-base-roll-stock__empty-state"><span class="se-base-roll-stock__empty-icon">${frappe.utils.icon("search", "md")}</span><strong>${__("No compatible Base Roll stock available")}</strong><span>${__("No existing rolls match the selected Size and Base Colour.")}</span></div>`}<div class="se-base-roll-stock__info"><span>${frappe.utils.icon("info", "sm")}</span><span>${__("Informational only. Rolls are not reserved or consumed until production planning.")}</span></div></div>`);
+	if (show_selection_controls) {
+		const footer = wrapper.find(".se-base-roll-selection-table tfoot tr");
+		footer.find("th").eq(3).replaceWith(`<th class="text-right">${number(selected_roll_total)}</th><th class="text-right">${number(selected_meter_total)} ${meter_unit}</th><th class="text-right">${number(remaining_roll_total)}</th>`);
+	}
+	wrapper.find(".se-base-roll-stock__header h4").text(__("Available Stock"));
+	bind_base_roll_selection(frm);
+}
+
+function render_multi_product_allocations(frm, stock_groups) {
+	let payload = {};
+	try { payload = frm.doc.base_roll_selection ? JSON.parse(frm.doc.base_roll_selection || "{}") : {}; } catch (error) { payload = {}; }
+	const allocations = payload.product_allocations || [];
+	const lengths = stock_groups.map((group) => Number(group.roll_size_meter));
+	const rows = (frm.doc.multi_product_items || []).map((product) => {
+		const product_key = product.name || product.finished_item;
+		const cells = lengths.map((length) => {
+			const allocation = allocations.find((row) => row.product_row === product_key && Number(row.roll_length) === length);
+			return `<td><input type="number" min="0" step="1" inputmode="numeric" class="form-control input-sm se-multi-product-allocation-count" data-product-row="${frappe.utils.escape_html(product_key)}" data-roll-length="${length}" value="${Number(allocation?.selected_roll_count || 0)}" aria-label="${frappe.utils.escape_html(__("Rolls for {0}", [product.finished_item]))}"></td>`;
+		}).join("");
+		const summary = allocations.filter((row) => row.product_row === product_key).reduce((total, row) => total + Number(row.selected_meters || 0), 0);
+		return `<tr><td>${frappe.utils.get_form_link("Item", product.finished_item, true, frappe.utils.escape_html(String(product.finished_item || "—")))}</td><td>${frappe.utils.escape_html(product.custom_size || "—")}</td>${cells}<td class="text-right se-multi-product-selected-meters">${summary.toLocaleString()} ${__("Meter")}</td></tr>`;
+	}).join("");
+	return `<div class="se-multi-product-allocation"><div class="se-multi-product-allocation__heading"><strong>${__("Product-wise Roll Allocation")}</strong><span class="text-muted small">${__("Assign each selected Roll to a specific Finished Product.")}</span></div><div class="table-responsive"><table class="table table-bordered table-hover"><thead><tr><th>${__("Finished Product")}</th><th>${__("Size")}</th>${lengths.map((length) => `<th class="text-right">${length.toLocaleString()} ${__("Meter Rolls")}</th>`).join("")}<th class="text-right">${__("Selected Input Meter")}</th></tr></thead><tbody>${rows || `<tr><td colspan="${lengths.length + 3}" class="text-muted">${__("Select Finished Products first.")}</td></tr>`}</tbody></table></div></div>`;
+}
+
+function render_multi_product_preview(frm, preview = null, message = "") {
+	const wrapper = frm.fields_dict.base_roll_stock_availability?.$wrapper?.find(".se-multi-product-preview");
+	if (!wrapper?.length) return;
+	if (message) {
+		wrapper.html(`<div class="text-warning small">${frappe.utils.escape_html(message)}</div>`);
+		return;
+	}
+	const rows = (preview?.products || []).map((row) => `<tr><td>${frappe.utils.get_form_link("Item", row.finished_item, true, frappe.utils.escape_html(String(row.finished_item || "—")))}</td><td class="text-right">${Number(row.selected_rolls || 0).toLocaleString()}</td><td class="text-right">${Number(row.selected_meters || 0).toLocaleString()} ${__("Meter")}</td><td class="text-right">${Number(row.input_weight_kg || 0).toLocaleString(undefined, { maximumFractionDigits: 3 })} Kg</td></tr>`).join("");
+	if (!rows) {
+		wrapper.empty();
+		return;
+	}
+	const materials = (preview.consolidated_materials || []).map((row) => `<tr><td>${frappe.utils.escape_html(row.item_code || "—")}</td><td>${frappe.utils.escape_html(row.uom || "—")}</td><td class="text-right">${Number(row.total_quantity || 0).toLocaleString(undefined, { maximumFractionDigits: 6 })}</td><td>${frappe.utils.escape_html((row.products || []).map((item) => item.finished_item).join(", ") || "—")}</td></tr>`).join("");
+	wrapper.html(`<div class="se-multi-product-preview__heading"><strong>${__("Product-wise Quantity and BOM Preview")}</strong><span class="text-muted small">${frappe.utils.escape_html(preview.note || __("Preview only; no stock is reserved."))}</span></div><div class="table-responsive"><table class="table table-bordered table-sm"><thead><tr><th>${__("Finished Product")}</th><th class="text-right">${__("Selected Rolls")}</th><th class="text-right">${__("Selected Input Meter")}</th><th class="text-right">${__("Input Weight")}</th></tr></thead><tbody>${rows}</tbody></table></div>${materials ? `<div class="se-multi-product-preview__materials"><strong>${__("Consolidated Downstream Material Requirements")}</strong><div class="table-responsive"><table class="table table-bordered table-sm"><thead><tr><th>${__("Material")}</th><th>${__("UOM")}</th><th class="text-right">${__("Required Quantity")}</th><th>${__("Product Attribution")}</th></tr></thead><tbody>${materials}</tbody></table></div></div>` : ""}`);
+}
+
+async function refresh_multi_product_preview(frm) {
+	if (frm.doc.base_roll_production_method !== "Utilize Multiple Base Rolls from Stock") {
+		render_multi_product_route_preview(frm, null);
+		render_multi_product_production_summary(frm, null);
+		return;
+	}
+	let payload = {};
+	try { payload = frm.doc.base_roll_selection ? JSON.parse(frm.doc.base_roll_selection || "{}") : {}; } catch (error) { payload = {}; }
+	if (!(payload.product_allocations || []).some((row) => Number(row.selected_roll_count || 0) > 0)) {
+		render_multi_product_preview(frm);
+		render_multi_product_route_preview(frm, null, __("Select Base Rolls to prepare product-wise routes."));
+		render_multi_product_production_summary(frm, null, __("Select Base Rolls to prepare the consolidated production summary."));
+		return;
+	}
+	const request_id = (frm.__multi_product_preview_request_id || 0) + 1;
+	frm.__multi_product_preview_request_id = request_id;
+	try {
+		const response = await frappe.call({ method: "smart_edge_custom.manufacturing.final_bom_generator.calculate_multi_product_preview", args: { source: JSON.stringify(frm.doc) } });
+		if (request_id === frm.__multi_product_preview_request_id) {
+			const preview = response.message || {};
+			render_multi_product_preview(frm, preview);
+			render_multi_product_route_preview(frm, preview);
+			render_multi_product_production_summary(frm, preview);
+		}
+	} catch (error) {
+		if (request_id === frm.__multi_product_preview_request_id) {
+			const message = error?.message || __("Product-wise selection could not be validated.");
+			render_multi_product_preview(frm, null, message);
+			render_multi_product_route_preview(frm, null, message);
+			render_multi_product_production_summary(frm, null, message);
+		}
+	}
+}
+
+function make_multi_product_filter(parent, frm, products, on_change) {
+	const option_keys = [__("All Finished Products")].concat((products || []).map((row) => row.finished_item));
+	const control = frappe.ui.form.make_control({
+		parent,
+		df: { fieldtype: "Select", fieldname: "multi_product_route_filter", label: __("Finished Product") },
+		render_input: true,
+	});
+	control.df.options = option_keys.join("\n");
+	control.refresh();
+	control.set_value(frm.__multi_product_route_filter || __("All Finished Products"));
+	control.$input.on("change", () => {
+		frm.__multi_product_route_filter = control.get_value() || __("All Finished Products");
+		on_change(frm.__multi_product_route_filter);
+	});
+	return control;
+}
+
+function destroy_multi_product_datatable(wrapper) {
+	if (wrapper?.__smartedge_datatable?.destroy) wrapper.__smartedge_datatable.destroy();
+	if (wrapper) wrapper.__smartedge_datatable = null;
+}
+
+function render_multi_product_route_preview(frm, preview = null, message = "") {
+	const wrapper = frm.fields_dict.multi_product_route_preview?.$wrapper;
+	if (!wrapper) return;
+	if (!preview) {
+		wrapper.empty();
+		return;
+	}
+	const mount = $("<div class='smartedge-multi-route-preview'></div>").appendTo(wrapper.empty());
+	const filter_mount = $("<div class='smartedge-multi-route-filter mb-3'></div>").appendTo(mount);
+	const table_mount = $("<div class='smartedge-multi-route-table'></div>").appendTo(mount);
+	const products = preview.product_previews || [];
+	const render_table = (filter) => {
+	const selected = filter === __("All Finished Products") ? products : products.filter((row) => row.finished_item === filter);
+		const data = [];
+		selected.forEach((product) => (product.operations || []).forEach((operation) => data.push([
+			product.finished_item || "—", product.custom_size || "—", product.selected_rolls || 0,
+			product.selected_meters || 0, operation.sequence || "—", operation.operation || "—",
+			operation.workstation || "—", product.route || "—", product.starting_operation || "—",
+		])));
+		destroy_multi_product_datatable(table_mount.get(0));
+		if (!data.length) {
+			table_mount.html(`<div class='text-muted'>${frappe.utils.escape_html(message || __("No downstream operations are available for the current selection."))}</div>`);
+			return;
+		}
+		const datatable = new frappe.DataTable(table_mount.get(0), {
+			columns: [
+				{ name: __("Finished Product"), width: 180 }, { name: __("Size"), width: 100 },
+				{ name: __("Selected Rolls"), width: 110 }, { name: __("Input Meters"), width: 120 },
+				{ name: __("Seq"), width: 55 }, { name: __("Operation"), width: 190 },
+				{ name: __("Workstation"), width: 150 }, { name: __("Route"), width: 180 },
+				{ name: __("Starting Operation"), width: 180 },
+			], data, layout: "fluid", serialNoColumn: false, checkboxColumn: false, cellHeight: 35,
+		});
+		table_mount.get(0).__smartedge_datatable = datatable;
+	};
+	make_multi_product_filter(filter_mount.get(0), frm, products, render_table);
+	if (preview.readiness?.issues?.length) {
+		$("<div class='text-warning small mb-3'></div>").text(preview.readiness.issues.map((row) => `${row.finished_item || ""}: ${row.message || row}`).join(" • ")).prependTo(mount);
+	}
+	render_table(frm.__multi_product_route_filter || __("All Finished Products"));
+}
+
+function render_multi_product_production_summary(frm, preview = null, message = "") {
+	const wrapper = frm.fields_dict.multi_product_production_summary?.$wrapper;
+	if (!wrapper) return;
+	if (!preview) {
+		wrapper.empty();
+		return;
+	}
+	const totals = preview.stock_summary || {};
+	const products = preview.product_previews || [];
+	const html = $("<div class='smartedge-multi-production-summary'></div>").appendTo(wrapper.empty());
+	const context = $("<div class='smartedge-multi-summary-context mb-3'></div>").appendTo(html);
+	[
+		[__("Production Method"), frm.doc.base_roll_production_method], [__("Base Colour"), frm.doc.base_colour_item],
+		[__("Company"), frm.doc.company], [__("Source Warehouse"), frm.doc.source_warehouse],
+		[__("Finished Products"), products.length], [__("Selected Rolls"), preview.total_selected_rolls || 0],
+		[__("Selected Input Meters"), preview.total_selected_meters || 0], [__("Available Rolls Remaining"), totals.remaining_roll_count || 0],
+		[__("Available Meters Remaining"), totals.remaining_meter || 0],
+	].forEach(([label, value]) => $("<div class='smartedge-summary-card'></div>").append($(`<div class='smartedge-summary-label'></div>`).text(label), $(`<div class='smartedge-summary-value'></div>`).text(value || value === 0 ? value : "—")).appendTo(context));
+	const product_mount = $("<div class='smartedge-multi-summary-products mb-3'></div>").appendTo(html);
+	const release_rows = Object.fromEntries((frm.doc.multi_product_items || []).map((row) => [String(row.name || row.finished_item), row]));
+	const product_data = products.map((row) => {
+		const release = release_rows[String(row.product_row || row.finished_item)] || {};
+		return [row.finished_item || "—", row.finished_item_name || "—", row.custom_size || "—", row.selected_rolls || 0, row.selected_meters || 0, (row.operations || []).map((operation) => operation.operation).join(", ") || "—", row.ready ? __("Ready") : __("Needs attention"), release.linked_production || __("Not released")];
+	});
+	const product_table = new frappe.DataTable(product_mount.get(0), { columns: [__("Finished Product"), __("Item Name"), __("Size"), __("Selected Rolls"), __("Input Meters"), __("Applicable Operations"), __("Readiness"), __("Generated Production")].map((name) => ({ name, width: 150 })), data: product_data, layout: "fluid", serialNoColumn: false, checkboxColumn: false, cellHeight: 35 });
+	product_mount.get(0).__smartedge_datatable = product_table;
+	if (preview.consolidated_operations?.length) {
+		const operation_mount = $("<div class='smartedge-multi-summary-operations mb-3'></div>").appendTo(html);
+		const operation_data = preview.consolidated_operations.map((row) => [row.sequence || "—", row.operation || "—", row.workstation || "—", (row.products || []).map((item) => `${item.finished_item} (${item.selected_rolls || 0} / ${item.selected_meters || 0} m)`).join(", "), row.route || "—"]);
+		const operation_table = new frappe.DataTable(operation_mount.get(0), { columns: [__("Seq"), __("Operation"), __("Workstation"), __("Product-wise Rolls / Meters"), __("Route")].map((name) => ({ name, width: 170 })), data: operation_data, layout: "fluid", serialNoColumn: false, checkboxColumn: false, cellHeight: 35 });
+		operation_mount.get(0).__smartedge_datatable = operation_table;
+	}
+	if (preview.consolidated_materials?.length) {
+		const material_mount = $("<div class='smartedge-multi-summary-materials'></div>").appendTo(html);
+		const material_data = preview.consolidated_materials.map((row) => [row.item_code || "—", row.uom || "—", row.total_quantity || 0, (row.products || []).map((item) => item.finished_item).join(", ") || "—"]);
+		const material_table = new frappe.DataTable(material_mount.get(0), { columns: [__("Material"), __("UOM"), __("Required Quantity"), __("Product Attribution")].map((name) => ({ name, width: 170 })), data: material_data, layout: "fluid", serialNoColumn: false, checkboxColumn: false, cellHeight: 35 });
+		material_mount.get(0).__smartedge_datatable = material_table;
+	}
+	if (preview.readiness?.issues?.length) $("<div class='text-warning small mt-3'></div>").text(preview.readiness.issues.map((row) => `${row.finished_item || ""}: ${row.message || row}`).join(" • ")).appendTo(html);
+	else $("<div class='text-success small mt-3'></div>").text(__("All selected products passed the available preview checks. No reservations or manufacturing transactions were created.")).appendTo(html);
+}
+
+function read_base_roll_selection(frm, result = null) {
+	try {
+		const value = frm.doc.base_roll_selection ? JSON.parse(frm.doc.base_roll_selection) : {};
+		const rows = value.groups || [];
+		if (!result) return Object.fromEntries(rows.map((row) => [row.roll_length ? `ROLL-LENGTH-${row.roll_length}` : row.roll_group, row]));
+		return Object.fromEntries((result.groups || []).map((group) => {
+			const matching = rows.filter((row) => Number(row.roll_length) === Number(group.roll_size_meter) || (group.source_groups || []).some((source) => source.name === row.roll_group));
+			const selected_roll_count = matching.reduce((total, row) => total + Number(row.selected_roll_count || 0), 0);
+			return [group.name, { roll_length: Number(group.roll_size_meter), selected_roll_count, selected_meters: selected_roll_count * Number(group.roll_size_meter) }];
+		}));
+	} catch (error) {
+		return {};
+	}
+}
+
+function write_base_roll_selection(frm, selections, product_allocations = null) {
+	const groups = Object.values(selections).filter((row) => Number(row.selected_roll_count) > 0).map((row) => ({
+		roll_length: Number(row.roll_length || 0),
+		selected_roll_count: Number(row.selected_roll_count || 0),
+		selected_meters: Number(row.selected_meters || 0),
+	}));
+	const total_selected_meters = groups.reduce((total, row) => total + row.selected_meters, 0);
+	let current = {};
+	try { current = frm.doc.base_roll_selection ? JSON.parse(frm.doc.base_roll_selection || "{}") : {}; } catch (error) { current = {}; }
+	frm.set_value("base_roll_selection", JSON.stringify({
+		...current,
+		custom_size: frm.doc.custom_size,
+		base_colour_item: frm.doc.base_colour_item,
+		groups,
+		product_allocations: product_allocations ?? current.product_allocations ?? [],
+		total_selected_rolls: groups.reduce((total, row) => total + row.selected_roll_count, 0),
+		total_selected_meters,
+	}));
+	if (["Utilize Existing Base Roll Stock", "Utilize Multiple Base Rolls from Stock"].includes(frm.doc.base_roll_production_method) && Number(frm.doc.production_quantity || 0) !== total_selected_meters) {
+		frm.set_value("production_quantity", total_selected_meters);
+	}
+}
+
+function render_base_roll_selection_totals(frm, selections) {
+	const wrapper = frm.fields_dict.base_roll_stock_availability?.$wrapper;
+	const result = frm.__base_roll_stock_result || {};
+	const total_selected_rolls = Object.values(selections).reduce((total, row) => total + Number(row.selected_roll_count || 0), 0);
+	const total_selected_meters = Object.values(selections).reduce((total, row) => total + Number(row.selected_meters || 0), 0);
+	const total_available_meters = Number(result.available_meter || 0);
+	const total_available_rolls = Number(result.available_roll_count || 0);
+	const required = Number(frm.doc.required_production_quantity || 0);
+	const excess = required > 0 ? Math.max(total_selected_meters - required, 0) : 0;
+	const totals = wrapper?.find(".se-base-roll-selection__totals");
+	if (!totals?.length) return;
+	totals.html(`<div class="se-base-roll-stock__metrics se-base-roll-selection__metrics"><div><span>${__("Total Available Rolls")}</span><strong>${total_available_rolls.toLocaleString()}</strong></div><div><span>${__("Total Available Meters")}</span><strong>${total_available_meters.toLocaleString()}</strong></div><div><span>${__("Total Selected Rolls")}</span><strong>${total_selected_rolls.toLocaleString()}</strong></div><div><span>${__("Total Selected Meters")}</span><strong>${total_selected_meters.toLocaleString()}</strong></div><div><span>${__("Unselected Available Meters")}</span><strong>${Math.max(total_available_meters - total_selected_meters, 0).toLocaleString()}</strong></div>${required > 0 ? `<div><span>${__("Remaining Requirement")}</span><strong>${Math.max(required - total_selected_meters, 0).toLocaleString()}</strong></div><div class="${excess > 0 ? "text-warning" : ""}"><span>${__("Excess Selected Quantity")}</span><strong>${excess.toLocaleString()}</strong></div>` : ""}</div>`);
+	const metrics = totals.find(".se-base-roll-selection__metrics");
+	totals.prepend(`<div class="se-base-roll-selection__summary-title">${__("Stock Utilization Summary")}</div>`);
+	if (required > 0) {
+		const extra = metrics.children().slice(5).detach();
+		if (extra.length) metrics.after($(`<div class="se-base-roll-stock__secondary-metrics se-base-roll-selection__extra-metrics"></div>`).append(extra));
+	}
+}
+
+function bind_base_roll_selection(frm) {
+	const wrapper = frm.fields_dict.base_roll_stock_availability?.$wrapper;
+	if (!wrapper) return;
+	const result = frm.__base_roll_stock_result || {};
+	const selections = read_base_roll_selection(frm, result);
+	const valid_groups = new Set((result.groups || []).map((row) => row.name));
+	let stale_selection_removed = false;
+	Object.keys(selections).forEach((name) => {
+		if (!valid_groups.has(name)) {
+			delete selections[name];
+			stale_selection_removed = true;
+		}
+	});
+	if (stale_selection_removed) write_base_roll_selection(frm, selections);
+	wrapper.find(".se-base-roll-selection-count").on("input", function () {
+		const input = $(this);
+		const group = (result.groups || []).find((row) => row.name === input.data("roll-length"));
+		const raw = input.val();
+		const count = Number(raw);
+		const invalid = raw !== "" && (!Number.isInteger(count) || count < 0 || count > Number(group?.available_roll_count || 0));
+		input.toggleClass("is-invalid", invalid);
+		if (invalid) return;
+		const selected_roll_count = count || 0;
+		if (selected_roll_count) {
+			selections[group.name] = { roll_length: Number(group.roll_size_meter || 0), selected_roll_count, selected_meters: selected_roll_count * Number(group.roll_size_meter || 0) };
+		} else {
+			delete selections[group.name];
+		}
+		input.closest("tr").find(".se-base-roll-selected-meters").text((selected_roll_count * Number(group.roll_size_meter || 0)).toLocaleString());
+		input.closest("tr").find(".se-base-roll-remaining-rolls").text((Number(group?.available_roll_count || 0) - selected_roll_count).toLocaleString());
+		write_base_roll_selection(frm, selections);
+		render_base_roll_selection_totals(frm, selections);
+	});
+	if (frm.doc.base_roll_production_method === "Utilize Multiple Base Rolls from Stock") {
+		wrapper.find(".se-multi-product-allocation-count").on("input", function () {
+			const input = $(this);
+			const product_row = String(input.data("product-row"));
+			const roll_length = Number(input.data("roll-length"));
+			const count = Number(input.val());
+			const group = (result.groups || []).find((row) => Number(row.roll_size_meter) === roll_length);
+			let payload = {};
+			try { payload = JSON.parse(frm.doc.base_roll_selection || "{}"); } catch (error) { payload = {}; }
+			const allocations = payload.product_allocations || [];
+			const invalid = input.val() !== "" && (!Number.isInteger(count) || count < 0 || count > Number(group?.available_roll_count || 0));
+			input.toggleClass("is-invalid", invalid);
+			if (invalid) return;
+			const existing = allocations.find((row) => row.product_row === product_row && Number(row.roll_length) === roll_length);
+			if (existing) {
+				existing.selected_roll_count = count || 0;
+				existing.selected_meters = (count || 0) * roll_length;
+			} else if (count > 0) {
+				allocations.push({ product_row, roll_length, selected_roll_count: count, selected_meters: count * roll_length });
+			}
+			const totals = {};
+			allocations.forEach((row) => { totals[row.roll_length] = (totals[row.roll_length] || 0) + Number(row.selected_roll_count || 0); });
+			const selections = Object.fromEntries((result.groups || []).map((row) => [row.name, { roll_length: Number(row.roll_size_meter), selected_roll_count: totals[row.roll_size_meter] || 0, selected_meters: (totals[row.roll_size_meter] || 0) * Number(row.roll_size_meter) }]));
+			write_base_roll_selection(frm, selections, allocations.filter((row) => Number(row.selected_roll_count || 0) > 0));
+			render_base_roll_selection_totals(frm, selections);
+			refresh_multi_product_preview(frm);
+			const product_total = allocations.filter((row) => row.product_row === product_row).reduce((sum, row) => sum + Number(row.selected_meters || 0), 0);
+			input.closest("tr").find(".se-multi-product-selected-meters").text(`${product_total.toLocaleString()} ${__("Meter")}`);
+		});
+		refresh_multi_product_preview(frm);
+	}
+	render_base_roll_selection_totals(frm, selections);
+}
+
+function update_base_roll_production_method(frm, has_stock) {
+	const field = frm.fields_dict.base_roll_production_method;
+	if (!field) return;
+	// Method availability is configuration, not a stock-result filter. Keep all
+	// supported choices available before and after product/material selection;
+	// stock eligibility is reported by the availability section and validated at
+	// planning time.
+	const options = [
+		__("Plan Fresh Production"),
+		__("Utilize Existing Base Roll Stock"),
+		__("Utilize Multiple Base Rolls from Stock"),
+	].join("\n");
+	if (field.df.options !== options) {
+		frm.set_df_property("base_roll_production_method", "options", options);
+	}
+}
+
+function toggle_existing_base_roll_fields(frm) {
+	const existing_stock = ["Utilize Existing Base Roll Stock", "Utilize Multiple Base Rolls from Stock"].includes(frm.doc.base_roll_production_method);
+	const fields = [
+		"compound_item",
+		"compound_consumption_batches",
+		"shade_consumption_batches",
+		"material_weight_status",
+		"material_weight_difference_kg_per_meter",
+		"allow_weight_mismatch",
+		"compound_batch_allocations",
+		"shade_batch_allocations",
+	];
+	for (const fieldname of fields) {
+		frm.toggle_display(fieldname, !existing_stock);
+		if (frm.fields_dict[fieldname]) {
+			frm.toggle_enable(fieldname, !existing_stock);
+		}
+	}
+	frm.toggle_display("base_roll_stock_section", true);
+}
+
+function toggle_multi_product_fields(frm) {
+	const multi = frm.doc.base_roll_production_method === "Utilize Multiple Base Rolls from Stock";
+	const single_product_fields = [
+		"finished_item", "finished_bom", "finished_item_name", "custom_size", "production_quantity",
+		"required_production_quantity", "stock_uom", "weight_factor", "thickness_mm", "width_mm",
+		"weight_per_meter_gm", "weight_per_meter_kg", "total_eb_weight_kg", "custom_product_type_design_category",
+		"custom_type_finish", "custom_type_short_code", "custom_customer_order_code", "item_group",
+	];
+	for (const fieldname of single_product_fields) frm.toggle_display(fieldname, !multi);
+	frm.toggle_display("multi_product_items", multi);
+	// In multi-product mode compound_item is hidden. Collapse its associated
+	// column break so Base Colour and Source Warehouse form the first balanced
+	// two-column row in Material Selection.
+	frm.toggle_display("components_col_2", !multi);
+	if (multi) {
+		frm.toggle_display("base_roll_stock_availability", true);
+		frm.toggle_display("base_roll_selection", false);
+	} else {
+		frm.toggle_display("base_roll_stock_availability", true);
+	}
+}
+
+function toggle_product_classification_fields(frm) {
+	const multi = frm.doc.base_roll_production_method === "Utilize Multiple Base Rolls from Stock";
+	const has_finished_item = Boolean(frm.doc.finished_item);
+	const show_single_product_details = !multi && has_finished_item;
+
+	const dependent_fields = [
+		"finished_item_name",
+		"finished_bom",
+		"custom_product_category",
+		"custom_product_type_design_category",
+		"custom_type_finish",
+		"custom_size",
+		"thickness_mm",
+		"width_mm",
+		"custom_base_colour",
+		"stock_uom",
+		"item_group",
+		"custom_type_short_code",
+		"custom_customer_order_code",
+		"weight_factor",
+		"weight_per_meter_gm",
+		"weight_per_meter_kg",
+	];
+
+	for (const fieldname of dependent_fields) {
+		const show_field = fieldname === "custom_base_colour"
+			? multi || show_single_product_details
+			: show_single_product_details;
+		frm.toggle_display(fieldname, show_field);
+	}
+
+	// These breaks only support the consolidated Product Classification grid. Hide
+	// them with the dependent controls while the single-product form is empty so
+	// the initial state contains no blank rows or columns.
+	const product_layout_breaks = [
+		"finished_product_identity_col_2",
+		"finished_product_identity_row",
+		"fp_col_2",
+		"finished_product_classification_col_3",
+		"finished_product_dimensions_row",
+		"finished_product_dimensions_col_2",
+		"finished_product_dimensions_col_3",
+		"finished_product_additional_row",
+		"finished_product_additional_col_2",
+		"finished_product_additional_col_3",
+		"finished_product_reference_row",
+		"finished_product_reference_col_2",
+		"production_quantity_row_2",
+		"production_weight_col_2",
+		"production_weight_col_3",
+	];
+
+	for (const fieldname of product_layout_breaks) {
+		frm.toggle_display(fieldname, multi || show_single_product_details);
+	}
+}
+
+async function refresh_base_roll_stock(frm) {
+	const wrapper = frm.fields_dict.base_roll_stock_availability?.$wrapper;
+	if (!wrapper) return;
+	const multi = frm.doc.base_roll_production_method === "Utilize Multiple Base Rolls from Stock";
+	const selected_finished_items = multi ? (frm.doc.multi_product_items || []).map((row) => row.finished_item).filter(Boolean) : [];
+	const size = frm.doc.custom_size;
+	const base_colour_item = frm.doc.base_colour_item;
+	const request_id = (frm.__base_roll_stock_request_id || 0) + 1;
+	frm.__base_roll_stock_request_id = request_id;
+	if (!multi && !frm.doc.finished_item) {
+		update_base_roll_production_method(frm, false);
+		render_base_roll_stock_message(frm, __("Select a Finished Product to check Base Roll stock."));
+		return;
+	}
+	if (multi && !selected_finished_items.length) {
+		update_base_roll_production_method(frm, false);
+		render_base_roll_stock_message(frm, __("Select at least one Finished Product to check Base Roll stock."));
+		return;
+	}
+	if (!multi && (!size || !base_colour_item)) {
+		update_base_roll_production_method(frm, false);
+		render_base_roll_stock_message(frm, __("Size and Base Colour are required to check Base Roll stock."), "text-warning");
+		return;
+	}
+	render_base_roll_stock_message(frm, __("Checking compatible Base Roll stock..."));
+	try {
+		const response = await frappe.call({
+			method: "smart_edge_custom.manufacturing.grouped_roll.get_base_roll_stock_availability",
+			args: {
+				// In multi-product mode the backend derives the complete size set
+				// from the selected Finished Product items.  Never use the hidden
+				// single-product size as a filter for that workflow.
+				custom_size: multi ? null : size,
+				base_colour_item,
+				selected_finished_items,
+				company: frm.doc.company,
+				source_warehouse: frm.doc.source_warehouse,
+			},
+		});
+		if (request_id !== frm.__base_roll_stock_request_id) return;
+		render_base_roll_stock(frm, response.message || { available_roll_count: 0, available_meter: 0, groups: [] });
+	} catch (error) {
+		if (request_id === frm.__base_roll_stock_request_id) {
+			render_base_roll_stock_message(frm, __("Base Roll stock could not be checked. Please retry."), "text-danger");
+		}
 	}
 }
 
@@ -142,6 +842,7 @@ async function fetch_finished_item_details(frm, request_id) {
 			"item_group",
 			"stock_uom",
 			"custom_size",
+			"custom_base_colour",
 			"custom_product_category",
 			"custom_product_type_design_category",
 			"custom_type_finish",
@@ -224,7 +925,7 @@ function is_weight_factor_locked(frm) {
 	);
 }
 
-async function refresh_preview(frm, show_alert = false, refresh_batch_allocations = false) {
+async function refresh_preview(frm, show_alert = false, refresh_batch_allocations = false, reset_route = false) {
 	if (!frm.doc.finished_item) {
 		return;
 	}
@@ -235,8 +936,8 @@ async function refresh_preview(frm, show_alert = false, refresh_batch_allocation
 		method: "smart_edge_custom.manufacturing.final_bom_generator.preview_generator",
 		args: {
 			doc: refresh_batch_allocations
-				? { ...frm.doc, _refresh_batch_allocations: 1 }
-				: frm.doc,
+				? { ...frm.doc, _refresh_batch_allocations: 1, ...(reset_route ? { _refresh_route: 1, operation_preview_customized: 0 } : {}) }
+				: (reset_route ? { ...frm.doc, _refresh_route: 1, operation_preview_customized: 0 } : frm.doc),
 		},
 		freeze: show_alert,
 		freeze_message: __("Calculating BOM preview..."),
@@ -245,7 +946,7 @@ async function refresh_preview(frm, show_alert = false, refresh_batch_allocation
 		return;
 	}
 
-	apply_preview(frm, response.message || {});
+	apply_preview(frm, response.message || {}, reset_route);
 	show_status(frm);
 
 	if (show_alert) {
@@ -259,7 +960,18 @@ async function refresh_preview(frm, show_alert = false, refresh_batch_allocation
 	}
 }
 
-function apply_preview(frm, preview) {
+async function refresh_route(frm) {
+	if (!frm.doc.operation_preview_customized) {
+		await refresh_preview(frm, true, false, true);
+		return;
+	}
+	frappe.confirm(
+		__("Refreshing the route will replace your manually modified operations with the default Process Route. Do you want to continue?"),
+		() => refresh_preview(frm, true, false, true),
+	);
+}
+
+function apply_preview(frm, preview, reset_route = false) {
 	const scalar_fields = [
 		"finished_bom",
 		"production_quantity",
@@ -302,15 +1014,52 @@ function apply_preview(frm, preview) {
 	set_child_rows(frm, "compound_batch_allocations", preview.compound_batch_allocations || []);
 	set_child_rows(frm, "shade_batch_allocations", preview.shade_batch_allocations || []);
 	set_child_rows(frm, "additional_costs", preview.additional_costs || []);
-	set_child_rows(frm, "operation_preview", preview.operations || []);
+	// A saved operation table is the user's finalized route. Preview refreshes
+	// must not replace it with new local child rows; only the explicit Refresh
+	// Route action may do so. This also covers older documents whose
+	// customization marker was never persisted.
+	const has_saved_operation_snapshot = !frm.is_new() && Array.isArray(frm.doc.operation_preview);
+	if (reset_route || (!has_saved_operation_snapshot && !frm.doc.operation_preview_customized)) {
+		set_child_rows(frm, "operation_preview", preview.operations || []);
+		if (reset_route) frm.set_value("operation_preview_customized", 0);
+	} else if (!reset_route) {
+		normalize_operation_preview_sequences(frm);
+	}
 	render_configurator_summary(frm, preview.route_summary || {});
+}
+
+function mark_operation_preview_customized(frm) {
+	if (frm.__applying_preview || frm.__resetting_operation_route || frm.doc.operation_preview_customized) return;
+	frm.set_value("operation_preview_customized", 1);
+}
+
+function normalize_operation_preview_sequences(frm) {
+	if (frm.__applying_preview) return;
+	(frm.doc.operation_preview || []).forEach((row, index) => {
+		if (Number(row.sequence) !== index + 1) row.sequence = index + 1;
+	});
+	frm.refresh_field("operation_preview");
+}
+
+function reorder_operation_preview(frm) {
+	if (frm.__applying_preview) return;
+	(frm.doc.operation_preview || []).sort((left, right) => Number(left.sequence || 0) - Number(right.sequence || 0));
+	normalize_operation_preview_sequences(frm);
 }
 
 function set_child_rows(frm, table_field, rows) {
 	frm.clear_table(table_field);
+	const allowed_fields = new Set(
+		(frm.fields_dict[table_field]?.grid?.docfields || []).map((field) => field.fieldname)
+	);
 	for (const data of rows) {
 		const row = frm.add_child(table_field);
-		Object.assign(row, data);
+		for (const [fieldname, value] of Object.entries(data || {})) {
+			if (allowed_fields.has(fieldname)) row[fieldname] = value;
+		}
+		// Parent metadata, idx and server child names belong to the current
+		// grid instance. add_child() has already registered its local identity;
+		// overwriting row.name here desynchronizes locals from the serialized row.
 	}
 	frm.refresh_field(table_field);
 }
@@ -541,6 +1290,30 @@ function validate_production_quantity_requirement(frm) {
 	return true;
 }
 
+function validate_base_roll_selection(frm) {
+	if (frm.doc.base_roll_production_method !== "Utilize Existing Base Roll Stock") return true;
+	const selections = read_base_roll_selection(frm, frm.__base_roll_stock_result || {});
+	const groups = Object.fromEntries((frm.__base_roll_stock_result?.groups || []).map((row) => [row.name, row]));
+	const selected = Object.values(selections);
+	if (!selected.length || selected.every((row) => Number(row.selected_roll_count || 0) <= 0)) {
+		frappe.msgprint({ title: __("Base Roll Selection Required"), indicator: "orange", message: __("Select at least one compatible Base Roll before using existing stock.") });
+		return false;
+	}
+	for (const row of selected) {
+		const group = groups[`ROLL-LENGTH-${row.roll_length}`] || Object.values(groups).find((candidate) => Number(candidate.roll_size_meter) === Number(row.roll_length));
+		if (!group || !Number.isInteger(Number(row.selected_roll_count)) || Number(row.selected_roll_count) < 0 || Number(row.selected_roll_count) > Number(group.available_roll_count)) {
+			frappe.msgprint({ title: __("Invalid Base Roll Selection"), indicator: "red", message: __("One or more selected roll counts are no longer available. Refresh the stock check and try again.") });
+			return false;
+		}
+	}
+	const required = flt(frm.doc.required_production_quantity);
+	const selected_meters = selected.reduce((total, row) => total + flt(row.selected_meters), 0);
+	if (required > 0 && selected_meters > required + 0.000001) {
+		frappe.msgprint({ title: __("Excess Base Roll Selection"), indicator: "orange", message: __("Selected Base Roll quantity exceeds the required production quantity. Review the excess before proceeding.") });
+	}
+	return true;
+}
+
 async function send_to_planning(frm) {
 	if (frm.__sending_to_planning) return;
 	frm.__sending_to_planning = true;
@@ -549,15 +1322,13 @@ async function send_to_planning(frm) {
 	try {
 		await refresh_preview(frm, true);
 		if (!validate_production_quantity_requirement(frm)) return;
+		if (!validate_base_roll_selection(frm)) return;
 		await frm.save();
 		const response = await frm.call({
 			method: "send_to_planning",
 			doc: frm.doc,
 			freeze: true,
 			freeze_message: __("Sending to Production Planning..."),
-			error_handlers: {
-				InsufficientMaterialQuantityError: (error) => show_insufficient_material_dialog(error, frm),
-			},
 		});
 
 		if (response.message?.already_sent) {
@@ -575,6 +1346,15 @@ async function send_to_planning(frm) {
 			});
 			frappe.set_route("smartedge-production-planning");
 		}
+		if (response.message?.generated_productions) {
+			sent = true;
+			await frm.reload_doc();
+			frappe.show_alert({
+				message: __("{0} Finished Product production(s) sent to planning.", [response.message.generated_productions.length]),
+				indicator: "green",
+			});
+			frappe.set_route("smartedge-production-planning");
+		}
 	} finally {
 		frm.__sending_to_planning = false;
 		if (!sent) update_send_to_planning_button(frm);
@@ -587,72 +1367,85 @@ function update_send_to_planning_button(frm) {
 	frm.add_custom_button(__("Send to Planning"), () => send_to_planning(frm), __("Actions"));
 }
 
-function show_insufficient_material_dialog(error, frm) {
-	const payload = get_insufficient_material_payload(error);
-	if (!payload?.shortages?.length) {
+async function check_material_shortage_after_user_change(frm) {
+	const request_id = (frm.__material_shortage_request_id || 0) + 1;
+	frm.__material_shortage_request_id = request_id;
+	const configured = [
+		["compound_item", "compound_consumption_batches"],
+		["base_colour_item", "shade_consumption_batches"],
+	].some(([item_field, batch_field]) => frm.doc[item_field] && cint(frm.doc[batch_field]) > 0);
+	if (!frm.doc.finished_item || !frm.doc.source_warehouse || !configured || frm.doc.base_roll_production_method === "Utilize Existing Base Roll Stock") {
+		frm.__material_shortage_notice_key = null;
 		return;
 	}
 
-	const escape = frappe.utils.escape_html;
-	const shortages = payload.shortages;
-	const rows = shortages
-		.map((row) => {
-			const uom = escape(row.uom || "");
-			const planned = flt(row.planned || 0);
-			const additional = flt(row.uncovered ?? row.shortage);
-			return `<tr>
-				<td><strong>${escape(row.item_name || row.item_code || "")}</strong></td>
-				<td>${escape(row.warehouse || "")}</td>
-				<td class="text-right">${format_uom_quantity(row.required, row.uom)}</td>
-				<td class="text-right">${format_uom_quantity(row.available, row.uom)}</td>
-				<td class="text-right">${format_uom_quantity(planned, row.uom)}</td>
-				<td class="text-right text-danger"><strong>${format_uom_quantity(additional, row.uom)}</strong></td>
-			</tr>`;
-		})
-		.join("");
+	try {
+		const use_saved_record =
+			!frm.is_new() &&
+			!frm.is_dirty() &&
+			Boolean(frm.doc.name) &&
+			!frm.doc.__islocal &&
+			!String(frm.doc.name).startsWith("new-");
+		const response = await frappe.call({
+			method: "smart_edge_custom.manufacturing.material_production.get_material_stock_availability",
+			args: {
+				production: use_saved_record ? frm.doc.name : null,
+				doc: use_saved_record ? null : JSON.stringify(frm.doc),
+			},
+		});
+		if (request_id !== frm.__material_shortage_request_id) return;
+		const shortages = (response.message?.requirements || []).filter((row) => cint(row.batches_to_plan) > 0);
+		if (!shortages.length) {
+			frm.__material_shortage_notice_key = null;
+			return;
+		}
+		const key = JSON.stringify(shortages.map((row) => [
+			row.material_type,
+			row.item_code,
+			cint(row.required_batches),
+			cint(row.available_batches),
+			cint(row.batches_to_plan),
+			flt(row.total_manufacturing_quantity),
+			row.stock_uom,
+		]));
+		if (key === frm.__material_shortage_notice_key) return;
+		frm.__material_shortage_notice_key = key;
+		show_material_stock_availability_dialog(shortages);
+	} catch (error) {
+		// Availability notification is informational; save and server validation remain authoritative.
+	}
+}
 
-	frappe.dom.set_style(`
-		.smartedge-shortage-dialog .table { margin-bottom: 0; }
-		.smartedge-shortage-dialog th, .smartedge-shortage-dialog td { padding: 10px 12px; vertical-align: middle; }
-		.smartedge-shortage-dialog th { background: var(--subtle-fg); white-space: nowrap; }
-		.smartedge-shortage-dialog .table-responsive { border: 1px solid var(--border-color); border-radius: var(--border-radius); }
-		@media (max-width: 576px) { .smartedge-shortage-dialog th, .smartedge-shortage-dialog td { padding: 8px; font-size: 12px; } }
-	`);
-
+function show_material_stock_availability_dialog(shortages) {
+	const fields = [];
+	for (const row of shortages) {
+		const material_label = row.material_type === "Base Colour" ? __("Base Colour") : __("Compound");
+		const field_prefix = row.material_type === "Base Colour" ? "base_colour" : "compound";
+		fields.push(
+			{ fieldtype: "Section Break", label: material_label },
+			{ fieldtype: "Data", fieldname: `${field_prefix}_item`, label: __(`${material_label} Item Name`), default: row.item_name || row.item_code || "", read_only: 1 },
+			{ fieldtype: "Column Break" },
+			{ fieldtype: "Int", fieldname: `${field_prefix}_required`, label: __("Required Batches"), default: cint(row.required_batches), read_only: 1 },
+			{ fieldtype: "Column Break" },
+			{ fieldtype: "Int", fieldname: `${field_prefix}_available`, label: __("Available Batches"), default: cint(row.available_batches), read_only: 1 },
+			{ fieldtype: "Column Break" },
+			{ fieldtype: "Int", fieldname: `${field_prefix}_shortage`, label: __("Batches to Manufacture"), default: cint(row.batches_to_plan), read_only: 1 },
+		);
+	}
+	fields.push(
+		{ fieldtype: "Section Break" },
+		{ fieldtype: "Small Text", fieldname: "material_stock_message", label: __("Information"), default: __("Additional material production is required. You can save this document and proceed to material planning."), read_only: 1 },
+	);
 	const dialog = new frappe.ui.Dialog({
-		title: __("Insufficient Material Quantity"),
+		title: __("Insufficient Material Stock"),
 		size: "large",
-		fields: [{
-			fieldtype: "HTML",
-			fieldname: "shortage_details",
-			options: `<div class="smartedge-shortage-dialog">
-				<div class="flex align-items-start mb-3">
-					<span class="fa fa-exclamation-triangle text-warning mr-2" aria-hidden="true"></span>
-					<div>
-						<div class="text-muted">${__("Cannot Send to Planning because part of the prepared-material shortage is not covered by linked manufacturing plans.")}</div>
-						<div class="font-weight-bold mt-2">${__("{0} material(s) require additional manufacturing.", [shortages.length])}</div>
-					</div>
-				</div>
-				<div class="table-responsive">
-					<table class="table table-bordered">
-						<thead><tr><th>${__("Material")}</th><th>${__("Warehouse")}</th><th class="text-right">${__("Required")}</th><th class="text-right">${__("Available")}</th><th class="text-right">${__("Linked Plan")}</th><th class="text-right">${__("Additional Required")}</th></tr></thead>
-						<tbody>${rows}</tbody>
-					</table>
-				</div>
-				<p class="text-muted mt-3 mb-0">${__("Plan the additional quantity before sending this document to planning. Physical stock will only change after manufacturing is completed.")}</p>
-			</div>`,
-		}],
-		primary_action_label: __("Plan Required Materials"),
+		fields,
+		primary_action_label: __("OK, Continue"),
 		primary_action() {
 			dialog.hide();
-			open_material_planning_dialog(frm);
 		},
 	});
 	dialog.show();
-	if (dialog.set_secondary_action_label && dialog.set_secondary_action) {
-		dialog.set_secondary_action_label(__("Close"));
-		dialog.set_secondary_action(() => dialog.hide());
-	}
 }
 
 async function refresh_material_planning(frm) {
@@ -967,23 +1760,6 @@ async function open_material_planning_dialog(frm) {
 function warehouse_query(frm) {
 	return () => ({ filters: { company: frm.doc.company, is_group: 0, disabled: 0 } });
 }
-
-function get_insufficient_material_payload(error) {
-	try {
-		const messages = JSON.parse(error?._server_messages || "[]");
-		for (const value of messages) {
-			const envelope = typeof value === "string" ? JSON.parse(value) : value;
-			const payload = typeof envelope?.message === "string" ? JSON.parse(envelope.message) : envelope;
-			if (payload?.type === "insufficient_material_quantity") {
-				return payload;
-			}
-		}
-		return null;
-	} catch (e) {
-		return null;
-	}
-}
-
 
 function get_raw_stock_error_message(error) {
 	try {

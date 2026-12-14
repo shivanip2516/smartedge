@@ -2,6 +2,7 @@ from unittest.mock import MagicMock, patch
 
 import frappe
 from frappe.tests import IntegrationTestCase
+from frappe.utils.response import _make_logs_v1
 
 from smart_edge_custom.manufacturing.fifo_batch_selection import get_fifo_batch_allocations
 from smart_edge_custom.manufacturing.final_bom_generator import calculate_batch_allocations
@@ -119,6 +120,62 @@ class TestFIFOBatchSelection(IntegrationTestCase):
 
 		with self.assertRaisesRegex(frappe.ValidationError, "Requested: 3 batches. Available: 1"):
 			get_fifo_batch_allocations("Shade 1", "Stores - SE", 3, 50, "Shade")
+
+	@patch(
+		"smart_edge_custom.manufacturing.fifo_batch_selection.get_fifo_batch_availability",
+		return_value={"eligible_batches": [], "available_batches": 0, "stock_uom": "Kg"},
+	)
+	def test_preview_shortage_returns_without_message_log(self, get_availability):
+		frappe.clear_messages()
+
+		rows = get_fifo_batch_allocations(
+			"Compound 1", "Stores - SE", 2, 50, "Compound", raise_on_shortage=False
+		)
+
+		self.assertEqual(rows, [])
+		self.assertEqual(frappe.get_message_log(), [])
+		get_availability.assert_called_once_with("Compound 1", "Stores - SE", 50, "Compound")
+
+	@patch("smart_edge_custom.manufacturing.final_bom_generator.get_fifo_batch_allocations")
+	@patch("smart_edge_custom.manufacturing.final_bom_generator.get_prepared_component_batch_weight")
+	def test_preview_uses_non_throwing_fifo_mode(self, get_batch_weight, get_allocations):
+		get_batch_weight.return_value = 50
+		get_allocations.return_value = []
+		doc = frappe._dict(
+			{
+				"status": "Draft",
+				"compound_item": "Compound 1",
+				"compound_consumption_batches": 2,
+				"shade_consumption_batches": 0,
+				"source_warehouse": "Stores - SE",
+			}
+		)
+
+		result = calculate_batch_allocations(
+			doc, [{"component_type": "Compound", "item_code": "Compound 1"}]
+		)
+
+		self.assertEqual(result["compound_batch_allocations"], [])
+		get_allocations.assert_called_once_with(
+			"Compound 1", "Stores - SE", 2, 50, "Compound", raise_on_shortage=False
+		)
+
+	@patch(
+		"smart_edge_custom.manufacturing.fifo_batch_selection.get_fifo_batch_availability",
+		return_value={"eligible_batches": [], "available_batches": 0, "stock_uom": "Kg"},
+	)
+	def test_successful_preview_message_log_has_no_shortage_message(self, get_availability):
+		frappe.clear_messages()
+		frappe.local.response = frappe._dict()
+
+		get_fifo_batch_allocations(
+			"Compound 1", "Stores - SE", 2, 50, "Compound", raise_on_shortage=False
+		)
+		_make_logs_v1()
+
+		self.assertNotIn("_server_messages", frappe.local.response)
+		get_availability.assert_called_once()
+		frappe.clear_messages()
 
 	@patch("smart_edge_custom.manufacturing.fifo_batch_selection.get_uom_conv_factor", return_value=1000)
 	@patch("smart_edge_custom.manufacturing.fifo_batch_selection.get_first_receipt_order")

@@ -8,6 +8,7 @@
   "naming_series",
   "planning_section",
   "final_eb_bom_generator",
+  "base_roll_selection",
   "plan_type",
   "material_type",
   "material_item",
@@ -38,6 +39,9 @@
   "released_qty_kg",
   "references_section",
   "operation_row",
+  "barcode_receiving_enabled",
+  "barcode_receiving_config_source",
+  "barcode_receiving_config_version",
   "production_job",
   "references_col_2",
   "created_from",
@@ -72,6 +76,13 @@
    "label": "Final EB BOM Generator",
    "options": "Final EB BOM Generator",
    "reqd": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "base_roll_selection",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Selected Base Roll Requirements",
    "read_only": 1
   },
   {
@@ -114,6 +125,31 @@
    "fieldname": "operation_row",
    "fieldtype": "Data",
    "label": "Operation Row",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "barcode_receiving_enabled",
+   "fieldtype": "Check",
+   "label": "Barcode Receiving Enabled",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "default": "Legacy Production",
+   "fieldname": "barcode_receiving_config_source",
+   "fieldtype": "Select",
+   "label": "Barcode Receiving Configuration Source",
+   "options": "Legacy Production\nOperation Master Snapshot",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "barcode_receiving_config_version",
+   "fieldtype": "Int",
+   "label": "Barcode Receiving Configuration Version",
    "read_only": 1,
    "hidden": 1
   },

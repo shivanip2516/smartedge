@@ -389,9 +389,9 @@ class SmartEdgeProductionJob(Document):
 			) or frappe._dict()
 			plan_type = plan_details.get("plan_type")
 			if plan_type == "Required Material":
-				from smart_edge_custom.manufacturing.material_production import refresh_material_readiness
+				from smart_edge_custom.manufacturing.planning import update_generator_planning_status
 
-				refresh_material_readiness(self.final_eb_bom_generator)
+				update_generator_planning_status(self.final_eb_bom_generator)
 			elif getattr(frappe.flags, "smartedge_defer_packing_reconciliation", False) and (
 				"pack" in str(plan_details.get("planning_category") or "").lower()
 				or "pack" in str(plan_details.get("operation") or "").lower()

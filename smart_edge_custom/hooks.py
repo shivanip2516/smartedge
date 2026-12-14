@@ -76,10 +76,13 @@ doctype_js = {
 	"Workstation": "public/js/workstation.js",
 	"Work Order": "public/js/work_order.js",
 	"SmartEdge Production Lot": ["public/js/smartedge_production_lot.js", "public/js/smartedge_barcode_form.js"],
-	"SmartEdge Roll": "public/js/smartedge_barcode_form.js",
+	"SmartEdge Roll": ["public/js/smartedge_barcode_form.js", "public/js/smartedge_roll.js"],
+	"SmartEdge Roll Group": "public/js/smartedge_roll_group.js",
 	"SmartEdge Production Plan Entry": "public/js/smartedge_production_plan_entry.js",
 }
 doctype_list_js = {
+	"SmartEdge Roll": "public/js/smartedge_roll_list.js",
+	"SmartEdge Roll Group": "public/js/smartedge_roll_group_list.js",
 	"Sales Order": "public/js/sales_order_list.js",
 	"Batch": "public/js/batch_list.js",
 	"Base Colour": "public/js/base_colour_list.js",
@@ -285,8 +288,15 @@ doc_events = {
 	"Final EB BOM Generator": {
 		"after_insert": "smart_edge_custom.manufacturing.sales_order_planning_status.update_from_final_eb_bom_generator",
 		"on_update": "smart_edge_custom.manufacturing.sales_order_planning_status.update_from_final_eb_bom_generator",
-		"on_cancel": "smart_edge_custom.manufacturing.sales_order_planning_status.update_from_final_eb_bom_generator",
+		"before_cancel": "smart_edge_custom.manufacturing.grouped_roll.prevent_multi_product_parent_cancellation",
+		"on_cancel": [
+			"smart_edge_custom.manufacturing.sales_order_planning_status.update_from_final_eb_bom_generator",
+			"smart_edge_custom.manufacturing.grouped_roll.release_existing_base_roll_reservations_for_generator",
+		],
 		"on_trash": "smart_edge_custom.manufacturing.sales_order_planning_status.update_from_final_eb_bom_generator",
+	},
+	"SmartEdge Production Plan Entry": {
+		"on_update": "smart_edge_custom.manufacturing.grouped_roll.release_existing_base_roll_reservation_on_cancel",
 	},
 	"Work Order": {
 		"before_validate": "smart_edge_custom.manufacturing.batch_manufacturing.set_work_order_batch_quantity",

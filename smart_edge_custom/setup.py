@@ -172,6 +172,7 @@ def setup_smartedge_manufacturing():
 	validate_erpnext_manufacturing_doctypes()
 	ensure_workstation_cost_fields()
 	ensure_operation_planning_fields()
+	ensure_operation_barcode_receiving_field()
 	ensure_workstations()
 	ensure_operations()
 	ensure_cost_heads()
@@ -224,6 +225,20 @@ def ensure_operation_planning_fields():
 			"options": "\nExtrusion\nSlitting\nPrinting\nQC\nPacking\nMixing\nOther",
 			"insert_after": "workstation",
 			"default": "Other",
+		},
+	)
+
+
+def ensure_operation_barcode_receiving_field():
+	create_custom_field(
+		"Operation",
+		"custom_enable_barcode_receiving",
+		{
+			"fieldtype": "Check",
+			"label": "Enable Barcode Receiving",
+			"default": "0",
+			"description": "Require barcode-based material receiving before planning and executing this operation.",
+			"insert_after": "workstation",
 		},
 	)
 
@@ -285,6 +300,7 @@ def ensure_cost_heads():
 def ensure_process_routes():
 	if not frappe.db.exists("DocType", "SmartEdge Process Route"):
 		return
+	from smart_edge_custom.manufacturing.barcode import get_operation_barcode_receiving_snapshot
 
 	for route in DEFAULT_ROUTES:
 		if frappe.db.exists("SmartEdge Process Route", route["route_name"]):
@@ -309,6 +325,7 @@ def ensure_process_routes():
 					"planning_category": infer_planning_category(operation),
 					"stock_movement_type": movement,
 					"mandatory": 1,
+					**get_operation_barcode_receiving_snapshot(operation),
 				},
 			)
 		for cost_head in route["cost_heads"]:

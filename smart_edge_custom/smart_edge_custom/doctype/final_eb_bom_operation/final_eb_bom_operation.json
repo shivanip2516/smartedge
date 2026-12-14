@@ -9,6 +9,8 @@
   "operation",
   "workstation",
   "planning_category",
+  "barcode_receiving_enabled",
+  "barcode_receiving_config_version",
   "standard_time",
   "time_uom",
   "planned_rate",
@@ -56,6 +58,21 @@
    "in_list_view": 1,
    "label": "Category",
    "options": "\nExtrusion\nPrinting\nSlitting\nQC\nPacking\nMixing\nOther"
+  },
+  {
+   "default": "0",
+   "fieldname": "barcode_receiving_enabled",
+   "fieldtype": "Check",
+   "label": "Barcode Receiving Enabled",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "barcode_receiving_config_version",
+   "fieldtype": "Int",
+   "hidden": 1,
+   "label": "Barcode Receiving Configuration Version",
+   "read_only": 1
   },
   {
    "fieldname": "standard_time",

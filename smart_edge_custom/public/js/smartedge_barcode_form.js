@@ -5,9 +5,19 @@ function smartedge_barcode_actions(frm) {
 		const result = await frappe.call({ method: `${method}.get_barcode_display_context`, args: { doctype: frm.doctype, name: frm.doc.name } });
 		const value = result.message || {};
 		const esc = frappe.utils.escape_html;
-		const image = (label, uri, text) => `<div style="margin:12px 0"><div><b>${esc(label)}</b>: ${esc(text || "")}</div><img src="${uri || ""}" alt="${esc(label)}" style="max-width:100%;height:70px"></div>`;
-		const dialog = new frappe.ui.Dialog({ title: __("Barcode identities"), fields: [{ fieldtype: "HTML", fieldname: "preview" }] });
-		dialog.fields_dict.preview.$wrapper.html(`<div><b>${esc(value.item_name || value.item_code || "")}</b><br>${esc(String(value.quantity ?? ""))} ${esc(value.uom || "")}</div>${image(__("Business Barcode"), value.business_svg, value.business_barcode)}${image(__("Physical Output ID"), value.physical_svg, value.physical_output_id)}${image(__("Operation-output Identity"), value.operation_svg, value.operation_output_identity)}`);
+		const detail = (label, text, align = "left") => `<div style="text-align:${align};min-width:0"><div style="font-size:10px;color:#666">${esc(label)}</div><div style="font-weight:600;overflow-wrap:anywhere">${esc(text || "")}</div></div>`;
+		const dialog = new frappe.ui.Dialog({ title: __("Business Barcode"), fields: [{ fieldtype: "HTML", fieldname: "preview" }] });
+		dialog.fields_dict.preview.$wrapper.html(`
+			<div style="width:100%;max-width:76mm;margin:0 auto;padding:4mm;background:#fff;color:#000;font:9pt Arial;text-align:center">
+				<div style="font-size:14px;font-weight:700;margin-bottom:2mm">${esc(value.company_name || "")}</div>
+				<img src="${value.business_svg || ""}" alt="${esc(__("Business Barcode"))}" style="display:block;width:68mm;height:18mm;margin:2mm auto">
+				<div style="font-weight:700;overflow-wrap:anywhere;margin-bottom:3mm">${esc(value.business_barcode || "")}</div>
+				<div style="display:grid;grid-template-columns:1fr 1fr;gap:3mm;text-align:left;border-top:1px solid #ddd;border-bottom:1px solid #ddd;padding:2mm 0;margin-bottom:3mm">
+					${detail(__("Size"), value.size)}${detail(__("Length"), `${value.roll_length ?? ""} ${value.uom || ""}`)}
+					${detail(__("Type"), value.type)}${detail(__("Colour"), value.color)}
+				</div>
+				<div style="font-weight:700;overflow-wrap:anywhere">${esc(value.item_name || value.item_code || "")}</div>
+			</div>`);
 		dialog.show();
 	};
 	const print_barcode = async () => {
